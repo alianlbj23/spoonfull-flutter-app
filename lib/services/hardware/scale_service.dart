@@ -558,19 +558,25 @@ extension ScaleCalibrationOps on ScaleService {
 
   /// 歸零 (§5.2 每天開機):讀穩定的原始值當新的 offset,斜率不變。
   /// 回傳更新後的設定,由呼叫端存檔 ([HardwareService.tareScale])。
+  /// [base] 是要更新的設定 (預設為這個服務建立時的設定;存檔可能已經比它新)。
   ///
   /// 韌體雖然支援 `T` 指令,但這裡不送:韌體只輸出原始值,歸零完全在 App 端,
   /// 送了反而可能讓韌體自己扣掉皮重,原始值就跟校正對不起來。
-  Future<ScaleSettings> tare({DateTime? now}) async {
-    final cal = settings.calibration;
-    if (cal == null || !settings.supportsCalibration) {
+  Future<ScaleSettings> tare({ScaleSettings? base, DateTime? now}) async {
+    final current = base ?? settings;
+    final cal = current.calibration;
+    if (cal == null || !current.supportsCalibration) {
       throw const AppException(
         AppErrorType.localValidation,
         '秤尚未校正,請先在硬體設定做「秤校正」',
         code: 'SCALE_NOT_CALIBRATED',
       );
     }
-    final zero = await readStableRaw();
+    final zero = await waitStableCounts(
+      rawCounts(),
+      toleranceCounts:
+          AppConstants.scaleStableToleranceG / cal.slopeGPerCount.abs(),
+    );
     if (zero == null) {
       throw const AppException(
         AppErrorType.localValidation,
@@ -578,7 +584,7 @@ extension ScaleCalibrationOps on ScaleService {
         code: 'SCALE_UNSTABLE',
       );
     }
-    return settings.copyWith(
+    return current.copyWith(
       calibration: cal.copyWith(
         offsetCounts: zero,
         taredAt: now ?? DateTime.now(),

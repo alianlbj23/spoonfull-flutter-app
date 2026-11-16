@@ -132,12 +132,16 @@ class ScaleSettings {
   const ScaleSettings({
     this.kind = ScaleKind.none,
     this.device = '/dev/hidraw0',
-    this.baudRate = 9600,
+    this.baudRate = defaultBaudRate,
     this.host = '127.0.0.1',
     this.port = 9100,
     this.mockWeightG = 420,
     this.calibration,
   });
+
+  /// 新設定的鮑率:ESP32 + HX711 韌體 (§5.1) 用 115200。
+  /// 存過的設定照舊 (舊版沒存鮑率時為 9600)。
+  static const defaultBaudRate = 115200;
 
   final ScaleKind kind;
 

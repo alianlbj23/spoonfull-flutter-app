@@ -51,6 +51,23 @@ void main() {
       expect(LineScaleReader.parseRaw('RAW,12x'), isNull);
     });
 
+    test('every firmware reply / error line is skipped', () {
+      for (final line in [
+        'OK,TARE',
+        'OK,INFO,esp32_hx711,1.0',
+        'ERR,HX711_TIMEOUT',
+        'ERR,UNKNOWN_CMD',
+      ]) {
+        expect(LineScaleReader.parseRaw(line), isNull, reason: line);
+        expect(LineScaleReader.parseLine(line), isNull, reason: line);
+        expect(
+          LineScaleReader.parseLine(line, calibration: _cal),
+          isNull,
+          reason: line,
+        );
+      }
+    });
+
     test('other numeric lines are taken as-is (units ignored)', () {
       expect(LineScaleReader.parseRaw('ST,GS,  123.4 g'), 123.4);
       expect(LineScaleReader.parseRaw('0.5 kg'), 0.5);
@@ -102,6 +119,14 @@ void main() {
       expect((tcp as LineScaleReader).calibration, same(_cal));
       expect(const MockScaleReader().supportsRawCounts, isFalse);
     });
+  });
+
+  test('new settings default to the firmware baud; stored baud is kept', () {
+    expect(const ScaleSettings().baudRate, 115200);
+    expect(
+      ScaleSettings.fromJson({'kind': 'serial', 'baud_rate': 9600}).baudRate,
+      9600,
+    );
   });
 
   group('LineScaleReader over TCP', () {

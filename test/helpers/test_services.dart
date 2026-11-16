@@ -136,7 +136,9 @@ class FakeRawScaleReader extends ScaleReader {
   });
 
   final double trueSlope;
-  final double trueOffset;
+
+  /// 空秤的 counts;改它模擬零點漂移。
+  double trueOffset;
   final Duration interval;
   ScaleCalibration? calibration;
 

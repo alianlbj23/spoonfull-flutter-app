@@ -316,8 +316,9 @@ class HardwareService {
   /// 秤歸零 (§5.2):以目前穩定的原始值為新的 offset,存檔並寫校正紀錄。
   /// 呼叫前要先停掉其他讀數 (序列埠同時只能有一個讀者)。
   Future<ScaleCalibration> tareScale() async {
-    final previous = scale.settings.calibration;
-    final next = await scale.tare();
+    // 以存檔的設定為準 (剛存的校正值可能比秤服務建立時的設定新)。
+    final previous = config.scale.calibration;
+    final next = await scale.tare(base: config.scale);
     await apply(config.copyWith(scale: next));
     final cal = next.calibration!;
     await calibrationLog.append(

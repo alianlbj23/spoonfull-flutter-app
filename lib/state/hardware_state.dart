@@ -92,14 +92,12 @@ class HardwareState extends ChangeNotifier {
   /// 秤校正精靈用的秤 (原始值串流)。
   ScaleService get scale => _services.hardware.scale;
 
-  /// 歸零;即時讀數開著的話先停掉 (序列埠只能有一個讀者),歸零後再開回來。
+  /// 歸零;先停掉即時讀數 (序列埠只能有一個讀者)。失敗原因放在 [error]。
   Future<void> tareScale() async {
-    final wasLive = liveWeightRunning;
     await stopLiveWeight();
     await _guard(() async {
       await _services.hardware.tareScale();
     });
-    if (wasLive && error == null) await startLiveWeight();
   }
 
   /// 儲存秤校正結果 (走同一條硬體設定存檔路徑) 並寫校正紀錄。
