@@ -11,7 +11,9 @@ import '../../core/errors/app_exception.dart';
 import '../../core/utils/logger.dart';
 import '../../data/models/hardware_config.dart';
 import '../../data/models/image_quality.dart';
+import '../../data/models/scale_calibration.dart';
 import '../../data/models/weight_reading.dart';
+import '../calibration_log.dart';
 import '../local_storage_service.dart';
 import 'camera_service.dart';
 import 'depth_image.dart';
@@ -80,6 +82,7 @@ class HardwareService {
     ScaleService? scale,
     ImagePipeline? pipeline,
     DirectoryProvider? documentsDir,
+    this._calibrationLog,
   }) : _fixedCamera = camera,
        _fixedScale = scale,
        _pipeline = pipeline ?? const ImagePipeline(),
@@ -94,6 +97,10 @@ class HardwareService {
   final ScaleService? _fixedScale;
   final ImagePipeline _pipeline;
   final DirectoryProvider _documentsDir;
+  CalibrationLog? _calibrationLog;
+
+  /// 本機校正紀錄 (§6);沒注入時用 `~/.config/spoonfull/calibration_log.jsonl`。
+  CalibrationLog get calibrationLog => _calibrationLog ??= CalibrationLog();
 
   CameraService? _camera;
   ScaleService? _scale;
@@ -305,6 +312,49 @@ class HardwareService {
 
   /// 即時讀數 (硬體設定頁)。
   Stream<WeightReading> liveWeight() => scale.readings;
+
+  /// 秤歸零 (§5.2):以目前穩定的原始值為新的 offset,存檔並寫校正紀錄。
+  /// 呼叫前要先停掉其他讀數 (序列埠同時只能有一個讀者)。
+  Future<ScaleCalibration> tareScale() async {
+    final previous = scale.settings.calibration;
+    final next = await scale.tare();
+    await apply(config.copyWith(scale: next));
+    final cal = next.calibration!;
+    await calibrationLog.append(
+      CalibrationLogEntry(
+        at: cal.taredAt ?? DateTime.now(),
+        item: 'tare',
+        result: {
+          'offset_counts': cal.offsetCounts,
+          if (previous != null)
+            'change_g': cal.toGrams(previous.offsetCounts).abs(),
+        },
+      ),
+    );
+    return cal;
+  }
+
+  /// 儲存秤校正精靈的結果 (§5.3 第 6 步) 並寫一筆 `scale` 校正紀錄。
+  Future<void> saveScaleCalibration(ScaleCalibration cal) async {
+    await apply(
+      config.copyWith(scale: config.scale.copyWith(calibration: cal)),
+    );
+    await calibrationLog.append(
+      CalibrationLogEntry(
+        at: cal.calibratedAt,
+        item: 'scale',
+        result: {
+          'slope_g_per_count': cal.slopeGPerCount,
+          'offset_counts': cal.offsetCounts,
+          'r2': cal.r2,
+          'max_residual_g': cal.maxAbsResidualG,
+          'repeatability_std_g': cal.repeatabilityStdG,
+          'drift_g': cal.driftG,
+          'points': cal.points.length,
+        },
+      ),
+    );
+  }
 
   /// 拍攝「空秤參考照」:秤上不放任何東西,之後用來判斷餐盒是否在畫面。
   Future<String> captureReference() async {

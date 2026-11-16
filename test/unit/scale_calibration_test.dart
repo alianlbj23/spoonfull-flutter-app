@@ -22,8 +22,7 @@ List<ScaleCalibrationPoint> _synthetic({
       for (var i = 0; i < repeats; i++)
         ScaleCalibrationPoint(
           referenceG: w,
-          rawCounts:
-              (w + (rnd.nextDouble() * 2 - 1) * noiseG) / slope + offset,
+          rawCounts: (w + (rnd.nextDouble() * 2 - 1) * noiseG) / slope + offset,
         ),
   ];
 }
@@ -115,11 +114,7 @@ void main() {
 
     test('degenerate input throws a user-facing error', () {
       Matcher fails = throwsA(
-        isA<AppException>().having(
-          (e) => e.code,
-          'code',
-          'SCALE_CALIBRATION',
-        ),
+        isA<AppException>().having((e) => e.code, 'code', 'SCALE_CALIBRATION'),
       );
       expect(() => ScaleCalibrationMath.fit(const []), fails);
       expect(
@@ -169,8 +164,10 @@ void main() {
     });
 
     test('drift is max − min over the series', () {
-      expect(ScaleCalibrationMath.drift([1000, 1000.4, 999.8, 1000.1]),
-          closeTo(0.6, 1e-9));
+      expect(
+        ScaleCalibrationMath.drift([1000, 1000.4, 999.8, 1000.1]),
+        closeTo(0.6, 1e-9),
+      );
       expect(ScaleCalibrationMath.drift([1000]), 0);
       expect(
         () => ScaleCalibrationMath.drift(const []),
@@ -325,7 +322,9 @@ void main() {
       expect(s.copyWith(port: 1).calibration, same(cal));
       expect(s.copyWith(clearCalibration: true).calibration, isNull);
       expect(
-        s.copyWith(calibration: cal.copyWith(offsetCounts: 1)).calibration!
+        s
+            .copyWith(calibration: cal.copyWith(offsetCounts: 1))
+            .calibration!
             .offsetCounts,
         1,
       );

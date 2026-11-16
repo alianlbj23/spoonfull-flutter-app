@@ -113,7 +113,7 @@ class ScaleCalibration {
     'r2': r2,
     'repeatability_std_g': repeatabilityStdG,
     'drift_g': driftG,
-    if (taredAt != null) 'tared_at': taredAt!.toUtc().toIso8601String(),
+    'tared_at': ?taredAt?.toUtc().toIso8601String(),
   };
 
   /// 解析存檔;缺少斜率 / 偏移或斜率為 0 時回 null (當作沒校正,不讓整份設定壞掉)。
@@ -131,13 +131,13 @@ class ScaleCalibration {
           DateTime.tryParse(json['calibrated_at'] as String? ?? '') ??
           DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
       points: points is List
-          ? [
-              for (final p in points)
-                if (ScaleCalibrationPoint.tryParse(p) case final point?) point,
-            ]
+          ? [for (final p in points) ?ScaleCalibrationPoint.tryParse(p)]
           : const [],
       residualsG: residuals is List
-          ? [for (final r in residuals) if (r is num) r.toDouble()]
+          ? [
+              for (final r in residuals)
+                if (r is num) r.toDouble(),
+            ]
           : const [],
       r2: (json['r2'] as num?)?.toDouble(),
       repeatabilityStdG: (json['repeatability_std_g'] as num?)?.toDouble(),

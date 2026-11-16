@@ -21,8 +21,7 @@ class ScaleFit {
 
   double toGrams(double counts) => (counts - offsetCounts) * slopeGPerCount;
 
-  double get maxAbsResidualG =>
-      residualsG.map((r) => r.abs()).reduce(math.max);
+  double get maxAbsResidualG => residualsG.map((r) => r.abs()).reduce(math.max);
 
   /// 最大殘差超過 [ScaleCalibrationMath.maxResidualWarningG] → 精靈顯示警告。
   bool get exceedsResidualLimit =>

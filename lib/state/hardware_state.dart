@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../data/models/hardware_config.dart';
+import '../data/models/scale_calibration.dart';
 import '../data/models/weight_reading.dart';
 import '../services/app_services.dart';
 import '../services/hardware/camera_service.dart';
@@ -83,6 +84,30 @@ class HardwareState extends ChangeNotifier {
   }
 
   bool get liveWeightRunning => _liveSub != null;
+
+  /// 目前的秤能做秤校正 (序列埠 / TCP)。
+  bool get scaleSupportsCalibration =>
+      _services.hardware.scale.supportsCalibration;
+
+  /// 秤校正精靈用的秤 (原始值串流)。
+  ScaleService get scale => _services.hardware.scale;
+
+  /// 歸零;即時讀數開著的話先停掉 (序列埠只能有一個讀者),歸零後再開回來。
+  Future<void> tareScale() async {
+    final wasLive = liveWeightRunning;
+    await stopLiveWeight();
+    await _guard(() async {
+      await _services.hardware.tareScale();
+    });
+    if (wasLive && error == null) await startLiveWeight();
+  }
+
+  /// 儲存秤校正結果 (走同一條硬體設定存檔路徑) 並寫校正紀錄。
+  Future<void> saveScaleCalibration(ScaleCalibration cal) async {
+    await stopLiveWeight();
+    await _services.hardware.saveScaleCalibration(cal);
+    notifyListeners();
+  }
 
   Future<void> stopLiveWeight() async {
     final sub = _liveSub;
