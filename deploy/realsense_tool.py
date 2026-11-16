@@ -13,6 +13,8 @@
       校正完詢問才寫入相機;寫入前自動把原本的校正表備份到 ~/.config/spoonfull/realsense_backup/
   RGB 內參:SDK 對 D400 回報的 RGB 畸變係數全為 0,所以另外用 OpenCV + ChArUco 校正,
       結果存到 ~/.config/spoonfull/rgb_intrinsics.json 供軟體使用,不寫入相機。
+  校正紀錄:health check / 各項校正結束時 (不管有沒有寫入相機) 附加一行到
+      ~/.config/spoonfull/calibration_log.jsonl (與 App 共用;realsense_bridge.py 由此帶 health_check)。
 
 參數來源 (不要自己改):
   串流設定與 JSON 參數照官方範例
@@ -50,6 +52,8 @@ from typing import Any, Callable
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "spoonfull"
 BACKUP_DIR = CONFIG_DIR / "realsense_backup"
 RGB_INTRINSICS_PATH = CONFIG_DIR / "rgb_intrinsics.json"
+# 本機校正紀錄 (docs/REALSENSE_CLIENT_SPEC.md §6),一行一筆,與 App / realsense_bridge.py 共用
+CALIBRATION_LOG_PATH = CONFIG_DIR / "calibration_log.jsonl"
 
 TARGET_PDF_URL = "https://librealsense.intel.com/Releases/UCAL/Calibration_Target_v1.pdf"
 # 舊網域 intelrealsense.com 已連不上 (2026-11 實測),白皮書搬到 dev.realsenseai.com
@@ -891,14 +895,29 @@ def try_health_check(cam: Camera, restore_table: list[int]) -> float | None:
         return None
 
 
+def append_calibration_log(item: str, serial: str | None, result: dict, path: Path | None = None) -> None:
+    """附加一行到 calibration_log.jsonl。寫不進去只提醒,不影響校正結果 (校正已經做完了)。"""
+    path = path or CALIBRATION_LOG_PATH
+    row = {"at": datetime.now().astimezone().isoformat(timespec="seconds"), "item": item,
+           "camera_serial": serial, "result": result, "operator": ""}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+    except OSError as e:
+        print(f"注意:無法寫入校正紀錄 {path}:{e}")
+
+
 def _health_change(before: float | None, after: float | None) -> str:
     f = lambda v: "失敗" if v is None else f"{v:+.3f}"
     return f"health {f(before)} → {f(after)}"
 
 
 def _depth_flow(cam: Camera, label: str, run: Callable[[], tuple[list[int], dict]],
-                input_fn: Callable[[str], str] = input) -> str:
+                input_fn: Callable[[str], str] = input, item: str | None = None) -> str:
     """共用流程:校正前 health → 校正 → 暫時套用 → 校正後 health → 比較 → 詢問寫入。
+
+    item (on_chip / focal_length / tare) 有給時,結束後寫一筆校正紀錄 (含 written)。
 
     不比較校正前後的內參:暫時套用的新表只在相機 RAM,SDK 回報的內參 (包括重新開 context)
     仍是 flash 裡的舊值 (2026-11 實機確認),比較出來永遠一樣,會誤導。用 health 判斷校正效果。
@@ -942,6 +961,9 @@ def _depth_flow(cam: Camera, label: str, run: Callable[[], tuple[list[int], dict
     else:
         cam.auto.set_calibration_table(original)
         print("已還原為原本的校正。")
+    if item:
+        append_calibration_log(item, cam.serial, {"health_before": before["health"], "health_after": after["health"],
+                                                  "reported": reported, "written": wrote})
     return _health_change(before["health"], after["health"]) + (";已寫入相機" if wrote else ";未寫入相機")
 
 
@@ -958,6 +980,7 @@ def run_health_check(input_fn: Callable[[str], str] = input) -> str:
             return "取消"
         health = health_check(cam, list(cam.auto.get_calibration_table()))
         print(f"Health:{_health_text(health)}  (未寫入相機)")
+        append_calibration_log("health_check", cam.serial, {"value": health})
         return f"health {health:+.3f} ({classify_health(health)[1]})"
 
     return run_with_retry("Health check", attempt, input_fn)
@@ -981,7 +1004,7 @@ def run_on_chip(input_fn: Callable[[str], str] = input) -> str:
             table, health = _run_occ(cam, scan)
             return table, {"On-Chip health": health}
 
-        return _depth_flow(cam, "On-Chip 校正", run, input_fn)
+        return _depth_flow(cam, "On-Chip 校正", run, input_fn, item="on_chip")
 
     return run_with_retry("On-Chip 校正", attempt, input_fn)
 
@@ -1260,7 +1283,8 @@ def run_focal_length(input_fn: Callable[[str], str] = input) -> str:
         cam = open_camera()
         if not preview_ir_target(cam, w, input_fn):
             return "取消"
-        return _depth_flow(cam, "Focal Length 校正", lambda: _run_focal(cam, w, h, adjust), input_fn)
+        return _depth_flow(cam, "Focal Length 校正", lambda: _run_focal(cam, w, h, adjust), input_fn,
+                           item="focal_length")
 
     return run_with_retry("Focal Length 校正", attempt, input_fn)
 
@@ -1304,7 +1328,7 @@ def run_tare(input_fn: Callable[[str], str] = input) -> str:
         gt = ask_tare_distance(stats.get("dist_m"), input_fn)
         if gt is None:
             return "取消"
-        return _depth_flow(cam, "Tare 校正", lambda: _run_tare(cam, gt), input_fn)
+        return _depth_flow(cam, "Tare 校正", lambda: _run_tare(cam, gt), input_fn, item="tare")
 
     return run_with_retry("Tare 校正", attempt, input_fn)
 
@@ -2077,11 +2101,15 @@ def run_rgb_calibration(input_fn: Callable[[str], str] = input) -> str:
     print("\n" + format_side_by_side(before, after, "A) SDK 出廠", "B) OpenCV"))
     print("\n" + recommend_rgb(err_sdk, err_cv))
 
+    log_result = {"rms_px": float(err_cv["all"]), "rms_px_sdk": float(err_sdk["all"]), "n_images": len(views),
+                  "width": RGB_SIZE[0], "height": RGB_SIZE[1], "written": False}  # RGB 內參從不寫入相機
     if not ask_yes_no(f"是否儲存到 {RGB_INTRINSICS_PATH}?(不會寫入相機)(y/N)", input_fn=input_fn):
         print("未儲存。")
+        append_calibration_log("rgb_intrinsics", cam.serial, {**log_result, "saved": False})
         return f"誤差 A {err_sdk['all']:.3f} px / B {err_cv['all']:.3f} px;未儲存"
     rec = build_rgb_record(cam.serial, RGB_SIZE, k, dist, err_sdk, err_cv, len(views), square, marker)
     old = save_rgb_record(rec)
+    append_calibration_log("rgb_intrinsics", cam.serial, {**log_result, "saved": True})
     print(f"已儲存:{RGB_INTRINSICS_PATH}" + (f"(舊檔備份在 {old})" if old else ""))
     return f"誤差 A {err_sdk['all']:.3f} px / B {err_cv['all']:.3f} px;已儲存"
 
