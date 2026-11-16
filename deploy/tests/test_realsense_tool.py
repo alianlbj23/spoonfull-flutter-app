@@ -1017,6 +1017,117 @@ class ReprojectionTest(unittest.TestCase):
         self.assertIn("重新拍攝", rt.recommend_rgb({"all": 3.0}, {"all": 1.5}))
 
 
+class CalibrationLogTest(unittest.TestCase):
+    """校正結束時附加一行到 calibration_log.jsonl (規格 §6),不管有沒有寫入相機。"""
+
+    INTR = DepthFlowTest.INTR
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.log = Path(self._tmp.name) / "spoonfull" / "calibration_log.jsonl"
+        patcher = mock.patch.object(rt, "CALIBRATION_LOG_PATH", self.log)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def rows(self):
+        return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+
+    def test_append_writes_spec_line(self):
+        rt.append_calibration_log("health_check", "SN", {"value": 0.12})
+        rt.append_calibration_log("tare", "SN", {"written": False})
+        rows = self.rows()
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(set(rows[0]), {"at", "item", "camera_serial", "result", "operator"})
+        self.assertEqual((rows[0]["item"], rows[0]["camera_serial"], rows[0]["result"], rows[0]["operator"]),
+                         ("health_check", "SN", {"value": 0.12}, ""))
+        self.assertRegex(rows[0]["at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
+        self.assertEqual(rows[1]["item"], "tare")
+
+    def test_append_failure_does_not_raise(self):
+        with mock.patch.object(rt, "CALIBRATION_LOG_PATH", Path("/proc/no/such/dir/log.jsonl")), \
+                mock.patch("sys.stdout", new=io.StringIO()) as out:
+            rt.append_calibration_log("health_check", "SN", {"value": 0.1})
+        self.assertIn("校正紀錄", out.getvalue())
+
+    def _flow(self, answer, item="on_chip"):
+        cam = mock.Mock(serial="SN")
+        cam.auto = FakeAutoCalibDevice([1, 1, 1])
+        healths = iter([0.6, 0.1])
+        with mock.patch.object(rt, "health_check", side_effect=lambda c, t: next(healths)), \
+                mock.patch.object(rt, "BACKUP_DIR", Path(self._tmp.name) / "backup"), \
+                mock.patch.object(rt, "_report_flash", return_value=True), \
+                mock.patch("sys.stdout", new=io.StringIO()):
+            rt._depth_flow(cam, "測試校正", lambda: ([7, 7, 7], {"ratio": 1.0}), input_fn=lambda _: answer,
+                           item=item)
+
+    def test_depth_flow_logs_not_written(self):
+        self._flow("n")
+        row = self.rows()[-1]
+        self.assertEqual((row["item"], row["camera_serial"]), ("on_chip", "SN"))
+        self.assertEqual(row["result"]["written"], False)
+        self.assertEqual(row["result"]["health_before"], 0.6)
+        self.assertEqual(row["result"]["health_after"], 0.1)
+        self.assertEqual(row["result"]["reported"], {"ratio": 1.0})
+
+    def test_depth_flow_logs_written(self):
+        self._flow("y", item="tare")
+        row = self.rows()[-1]
+        self.assertEqual(row["item"], "tare")
+        self.assertIs(row["result"]["written"], True)
+
+    def test_depth_flow_without_item_does_not_log(self):
+        self._flow("n", item=None)
+        self.assertFalse(self.log.exists())
+
+    def test_menu_calibrations_pass_their_item(self):
+        items = []
+        flow = lambda cam, label, run, input_fn=input, item=None: items.append(item) or "ok"  # noqa: E731
+        with mock.patch.object(rt, "confirm_preparation", return_value=True), \
+                mock.patch.object(rt, "open_camera", return_value=mock.Mock()), \
+                mock.patch.object(rt, "require_depth_ready", return_value=True), \
+                mock.patch.object(rt, "preview_depth_target", return_value={"dist_m": 0.5}), \
+                mock.patch.object(rt, "preview_ir_target", return_value=True), \
+                mock.patch.object(rt, "_depth_flow", side_effect=flow), \
+                mock.patch("sys.stdout", new=io.StringIO()):
+            rt.run_on_chip(answers_from([""]))
+            rt.run_focal_length(answers_from(["", "", ""]))
+            rt.run_tare(answers_from(["500"]))
+        self.assertEqual(items, ["on_chip", "focal_length", "tare"])
+
+    def test_health_check_menu_logs_value(self):
+        cam = mock.Mock(serial="SN")
+        cam.auto = FakeAutoCalibDevice([1, 1, 1])
+        with mock.patch.object(rt, "confirm_preparation", return_value=True), \
+                mock.patch.object(rt, "open_camera", return_value=cam), \
+                mock.patch.object(rt, "require_depth_ready", return_value=True), \
+                mock.patch.object(rt, "preview_depth_target", return_value={"dist_m": 0.5}), \
+                mock.patch.object(rt, "health_check", return_value=-0.08), \
+                mock.patch("sys.stdout", new=io.StringIO()):
+            rt.run_health_check(answers_from([]))
+        row = self.rows()[-1]
+        self.assertEqual((row["item"], row["camera_serial"], row["result"]), ("health_check", "SN", {"value": -0.08}))
+
+    def test_rgb_calibration_logs_whether_saved(self):
+        err = {"all": 0.3, "center": 0.2, "edge": 0.4, "n_center": 10, "n_edge": 10}
+        with mock.patch.object(rt, "confirm_preparation", return_value=True), \
+                mock.patch.object(rt, "open_camera", return_value=mock.Mock(serial="SN")), \
+                mock.patch.object(rt, "read_intrinsics", return_value=self.INTR), \
+                mock.patch.object(rt, "CharucoHelper"), \
+                mock.patch.object(rt, "open_preview"), \
+                mock.patch.object(rt, "capture_charuco_views", return_value=[object()] * rt.RGB_MIN_VIEWS), \
+                mock.patch.object(rt, "calibrate_rgb", return_value={"camera_matrix": np.eye(3) * 900,
+                                                                     "dist": np.zeros(5)}), \
+                mock.patch.object(rt, "evaluate_intrinsics", return_value=err), \
+                mock.patch("sys.stdout", new=io.StringIO()):
+            rt.run_rgb_calibration(answers_from(["n"]))
+        row = self.rows()[-1]
+        self.assertEqual((row["item"], row["camera_serial"]), ("rgb_intrinsics", "SN"))
+        self.assertEqual(row["result"]["rms_px"], 0.3)
+        self.assertIs(row["result"]["saved"], False)
+        self.assertIs(row["result"]["written"], False)
+
+
 class RgbRecordTest(unittest.TestCase):
     def test_record_contains_required_fields(self):
         k = np.array([[900.0, 0, 640], [0, 900, 360], [0, 0, 1]])

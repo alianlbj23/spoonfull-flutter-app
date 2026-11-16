@@ -705,7 +705,7 @@ def camera_probe(runner: Runner, input_fn: Callable[[str], str] = input) -> str:
 def camera_test_shot(runner: Runner, input_fn: Callable[[str], str] = input) -> str:
     _title("拍一張測試照")
     out = Path(tempfile.mkdtemp(prefix="spoonfull-test-"))  # 0700 的新資料夾,不用 /tmp 下的固定檔名
-    rgb, depth, meta = out / "test.jpg", out / "test_depth.png", out / "test.json"
+    rgb, depth, meta = out / "test.png", out / "test_depth.png", out / "test.json"
     reopen = _release_camera(runner, input_fn)
     try:
         runner.run([sys.executable, str(_bridge_path()), "--once", str(rgb), str(depth), str(meta)], timeout=90)
@@ -717,7 +717,9 @@ def camera_test_shot(runner: Runner, input_fn: Callable[[str], str] = input) -> 
     except (OSError, json.JSONDecodeError) as e:
         raise ToolError(f"讀不到拍照結果 {meta}:{e}") from e
     print(f"已存:{rgb}、{depth}、{meta}")
-    print(f"深度有效比例 {stats.get('valid_ratio')},中央距離 {stats.get('center_median_mm')} mm")
+    center = stats.get("center_median_m")
+    print(f"深度有效比例 {stats.get('depth_valid_ratio')},中央距離 "
+          + (f"{center * 1000:.0f} mm" if isinstance(center, (int, float)) else "量不到"))
     return "已拍照"
 
 
