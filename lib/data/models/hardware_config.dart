@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../../config/app_constants.dart';
+import 'scale_calibration.dart';
 
 /// 相機來源 (ARCHITECTURE.md §5.1)。機台固定用 Intel RealSense D435f 拍 RGB-D;
 /// 桌面開發與測試用「選擇圖片」。
@@ -131,11 +132,16 @@ class ScaleSettings {
   const ScaleSettings({
     this.kind = ScaleKind.none,
     this.device = '/dev/hidraw0',
-    this.baudRate = 9600,
+    this.baudRate = defaultBaudRate,
     this.host = '127.0.0.1',
     this.port = 9100,
     this.mockWeightG = 420,
+    this.calibration,
   });
+
+  /// 新設定的鮑率:ESP32 + HX711 韌體 (§5.1) 用 115200。
+  /// 存過的設定照舊 (舊版沒存鮑率時為 9600)。
+  static const defaultBaudRate = 115200;
 
   final ScaleKind kind;
 
@@ -148,7 +154,17 @@ class ScaleSettings {
   /// 模擬秤回傳的重量。
   final double mockWeightG;
 
+  /// 秤校正精靈的結果 (§5.2);有值時序列埠 / TCP 的數值是原始 counts。
+  final ScaleCalibration? calibration;
+
   bool get enabled => kind != ScaleKind.none;
+
+  /// 序列埠 / TCP 才能做原始值校正 (HID / 模擬秤自己就回公克)。
+  bool get supportsCalibration =>
+      kind == ScaleKind.serial || kind == ScaleKind.tcp;
+
+  /// 目前的連接方式會用 [calibration] 換算。
+  bool get calibrated => supportsCalibration && calibration != null;
 
   ScaleSettings copyWith({
     ScaleKind? kind,
@@ -157,6 +173,8 @@ class ScaleSettings {
     String? host,
     int? port,
     double? mockWeightG,
+    ScaleCalibration? calibration,
+    bool clearCalibration = false,
   }) => ScaleSettings(
     kind: kind ?? this.kind,
     device: device ?? this.device,
@@ -164,6 +182,7 @@ class ScaleSettings {
     host: host ?? this.host,
     port: port ?? this.port,
     mockWeightG: mockWeightG ?? this.mockWeightG,
+    calibration: clearCalibration ? null : (calibration ?? this.calibration),
   );
 
   Map<String, Object?> toJson() => {
@@ -173,6 +192,7 @@ class ScaleSettings {
     'host': host,
     'port': port,
     'mock_weight_g': mockWeightG,
+    if (calibration != null) 'calibration': calibration!.toJson(),
   };
 
   factory ScaleSettings.fromJson(Map<String, Object?> json) => ScaleSettings(
@@ -182,6 +202,7 @@ class ScaleSettings {
     host: json['host'] as String? ?? '127.0.0.1',
     port: (json['port'] as num?)?.toInt() ?? 9100,
     mockWeightG: (json['mock_weight_g'] as num?)?.toDouble() ?? 420,
+    calibration: ScaleCalibration.tryParse(json['calibration']),
   );
 }
 

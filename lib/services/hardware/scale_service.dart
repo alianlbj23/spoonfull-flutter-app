@@ -7,7 +7,9 @@ import '../../config/app_constants.dart';
 import '../../core/errors/app_exception.dart';
 import '../../core/utils/logger.dart';
 import '../../data/models/hardware_config.dart';
+import '../../data/models/scale_calibration.dart';
 import '../../data/models/weight_reading.dart';
+import 'scale_calibration.dart';
 
 /// 秤的資料來源:每次呼叫 [readings] 開啟裝置並持續輸出讀數,取消訂閱時關閉。
 abstract class ScaleReader {
@@ -17,11 +19,31 @@ abstract class ScaleReader {
 
   String get description;
 
+  /// 能提供原始 counts ([rawCounts]),也就是能做秤校正。
+  bool get supportsRawCounts => false;
+
+  /// 原始 counts 串流 (秤校正精靈與歸零用);不支援的秤丟錯誤。
+  Stream<double> rawCounts() => Stream.error(
+    const AppException(
+      AppErrorType.localValidation,
+      '這種秤沒有原始讀數,不能做秤校正',
+      code: 'SCALE_NO_RAW',
+    ),
+  );
+
   static ScaleReader create(ScaleSettings s) => switch (s.kind) {
     ScaleKind.none => const NoScaleReader(),
     ScaleKind.hid => HidScaleReader(s.device),
-    ScaleKind.serial => LineScaleReader.serial(s.device, baudRate: s.baudRate),
-    ScaleKind.tcp => LineScaleReader.tcp(s.host, s.port),
+    ScaleKind.serial => LineScaleReader.serial(
+      s.device,
+      baudRate: s.baudRate,
+      calibration: s.calibration,
+    ),
+    ScaleKind.tcp => LineScaleReader.tcp(
+      s.host,
+      s.port,
+      calibration: s.calibration,
+    ),
     ScaleKind.mock => MockScaleReader(grams: s.mockWeightG),
   };
 }
@@ -169,12 +191,19 @@ class HidScaleReader extends ScaleReader {
 ///
 /// 每行一個數值,例如 `ST,GS,  123.4 g`、`0.1234 kg`、`123.4`、`US,GS, 120.1 g`。
 /// `ST` 視為穩定、`US` 視為不穩定;沒有單位時當公克。
+///
+/// ESP32 + HX711 韌體 (§5.1) 每行 `RAW,<int32 counts>`,`T` 指令回 `OK,TARE`。
+/// 設定有 [calibration] 時,每行的數值一律視為原始 counts,
+/// 以 `g = (counts − offset) × slope` 換算 (§5.2);沒有校正時維持舊行為。
 class LineScaleReader extends ScaleReader {
-  const LineScaleReader.serial(this.devicePath, {this.baudRate = 9600})
-    : host = null,
-      port = 0;
+  const LineScaleReader.serial(
+    this.devicePath, {
+    this.baudRate = 9600,
+    this.calibration,
+  }) : host = null,
+       port = 0;
 
-  const LineScaleReader.tcp(this.host, this.port)
+  const LineScaleReader.tcp(this.host, this.port, {this.calibration})
     : devicePath = null,
       baudRate = 0;
 
@@ -182,15 +211,36 @@ class LineScaleReader extends ScaleReader {
   final int baudRate;
   final String? host;
   final int port;
+  final ScaleCalibration? calibration;
 
   bool get isTcp => host != null;
 
   @override
   String get description =>
-      isTcp ? 'HX711 bridge $host:$port' : '序列埠 $devicePath @ $baudRate';
+      (isTcp ? 'HX711 bridge $host:$port' : '序列埠 $devicePath @ $baudRate') +
+      (calibration == null ? '' : ' (已校正)');
+
+  @override
+  bool get supportsRawCounts => true;
 
   @override
   Stream<WeightReading> readings() async* {
+    await for (final line in lines()) {
+      final r = parseLine(line, calibration: calibration);
+      if (r != null) yield r;
+    }
+  }
+
+  @override
+  Stream<double> rawCounts() async* {
+    await for (final line in lines()) {
+      final c = parseRaw(line);
+      if (c != null) yield c;
+    }
+  }
+
+  /// 開啟序列埠 / TCP 連線,逐行輸出;取消訂閱時關閉。
+  Stream<String> lines() async* {
     final Stream<List<int>> bytes;
     Socket? socket;
     if (isTcp) {
@@ -207,7 +257,8 @@ class LineScaleReader extends ScaleReader {
           code: 'SCALE_UNAVAILABLE',
         );
       }
-      bytes = socket;
+      // Socket 是 Stream<Uint8List>,直接 transform(Utf8Decoder) 會在執行期型別錯誤。
+      bytes = socket.cast<List<int>>();
     } else {
       final file = File(devicePath!);
       if (!await file.exists()) {
@@ -225,8 +276,7 @@ class LineScaleReader extends ScaleReader {
           in bytes
               .transform(const Utf8Decoder(allowMalformed: true))
               .transform(const LineSplitter())) {
-        final r = parseLine(line);
-        if (r != null) yield r;
+        yield line;
       }
     } finally {
       // 訂閱取消 (讀到穩定值) 時關閉連線,不留下開著的 socket。
@@ -262,12 +312,52 @@ class LineScaleReader extends ScaleReader {
   static final _unit = RegExp(r'(kg|lb|oz|g)\b', caseSensitive: false);
   static final _separator = RegExp(r'[,;\s]+');
 
-  /// 解析一行輸出;不是重量的行 (空行、`ERR,...` 等錯誤訊息) 回傳 null。
-  static WeightReading? parseLine(String line) {
+  static final _rawLine = RegExp(r'^RAW\s*[,;:\s]\s*([-+]?\d+(?:\.\d+)?)\s*$');
+
+  /// 不是讀數的行:空行、`ERR,...` 錯誤、`OK,...` 指令回覆。
+  static bool _isNotReading(String upper) =>
+      upper.isEmpty || upper.startsWith('ERR') || upper.startsWith('OK');
+
+  /// 解析一行的原始數值 (counts):`RAW,<int>` 或任何帶數字的讀數行 (忽略單位);
+  /// 不是讀數的行回 null。
+  static double? parseRaw(String line) {
     final text = line.trim();
-    if (text.isEmpty) return null;
     final upper = text.toUpperCase();
-    if (upper.startsWith('ERR')) return null;
+    if (_isNotReading(upper)) return null;
+    if (upper.startsWith('RAW')) {
+      final m = _rawLine.firstMatch(upper);
+      return m == null ? null : double.tryParse(m.group(1)!);
+    }
+    final m = _number.firstMatch(text);
+    return m == null ? null : double.tryParse(m.group(0)!);
+  }
+
+  static bool _flaggedStable(String upper) {
+    // 只有秤明確說 ST 才算穩定;純數字協定沒有旗標,交給連續讀數判斷。
+    // 以欄位比對,UNSTABLE 這類字串不會被當成 ST。
+    final fields = upper.split(_separator);
+    return fields.contains('ST') && !fields.contains('US');
+  }
+
+  /// 解析一行輸出;不是重量的行 (空行、`ERR,...` 錯誤、`OK,...` 回覆) 回傳 null。
+  /// 有 [calibration] 時數值是原始 counts,換算成公克。
+  static WeightReading? parseLine(
+    String line, {
+    ScaleCalibration? calibration,
+  }) {
+    final text = line.trim();
+    final upper = text.toUpperCase();
+    if (_isNotReading(upper)) return null;
+    if (calibration != null) {
+      final counts = parseRaw(text);
+      if (counts == null) return null;
+      return WeightReading(
+        grams: calibration.toGrams(counts),
+        stable: _flaggedStable(upper),
+        at: DateTime.now(),
+        raw: text,
+      );
+    }
     final m = _number.firstMatch(text);
     if (m == null) return null;
     final value = double.tryParse(m.group(0)!);
@@ -282,13 +372,9 @@ class LineScaleReader extends ScaleReader {
       'oz' => value * 28.349523125,
       _ => value,
     };
-    // 只有秤明確說 ST 才算穩定;純數字協定沒有旗標,交給連續讀數判斷。
-    // 以欄位比對,UNSTABLE 這類字串不會被當成 ST。
-    final fields = upper.split(_separator);
-    final stable = fields.contains('ST') && !fields.contains('US');
     return WeightReading(
       grams: grams,
-      stable: stable,
+      stable: _flaggedStable(upper),
       at: DateTime.now(),
       raw: text,
     );
@@ -391,6 +477,118 @@ class ScaleService {
       stable: true,
       at: tail.last.at ?? DateTime.now(),
       raw: tail.last.raw,
+    );
+  }
+}
+
+/// 秤校正與歸零 (§5.2、§5.3):原始 counts 串流、等原始值穩定、歸零。
+extension ScaleCalibrationOps on ScaleService {
+  /// 能做秤校正 (序列埠 / TCP 且讀取器提供原始值)。
+  bool get supportsCalibration =>
+      settings.supportsCalibration && reader.supportsRawCounts;
+
+  /// 原始 counts 串流。序列埠同時只能有一個讀者:精靈開一條、重複用
+  /// [ScaleCalibrationOps.waitStableCounts],不要另外呼叫 [readStableRaw]。
+  Stream<double> rawCounts() => reader.rawCounts();
+
+  /// 把公克的穩定容許範圍換成 counts:有校正用校正斜率,沒有用約略斜率。
+  double countsTolerance(double toleranceG) =>
+      toleranceG /
+      (settings.calibration?.slopeGPerCount ??
+              ScaleCalibrationMath.provisionalSlopeGPerCount)
+          .abs();
+
+  /// 開一條原始值串流,等到穩定 (見 [waitStableCounts]) 就關閉。
+  Future<double?> readStableRaw({
+    Duration timeout = AppConstants.scaleStableTimeout,
+    int window = AppConstants.scaleStableWindow,
+    double toleranceG = AppConstants.scaleStableToleranceG,
+  }) => waitStableCounts(
+    rawCounts(),
+    timeout: timeout,
+    window: window,
+    toleranceCounts: countsTolerance(toleranceG),
+  );
+
+  /// 等待 [counts] 連續 [window] 筆落在 [toleranceCounts] 內 → 回傳平均;
+  /// 逾時或串流結束仍不穩定回 null。只計訂閱之後的新讀數。
+  static Future<double?> waitStableCounts(
+    Stream<double> counts, {
+    Duration timeout = AppConstants.scaleStableTimeout,
+    int window = AppConstants.scaleStableWindow,
+    required double toleranceCounts,
+  }) async {
+    final completer = Completer<double?>();
+    final recent = <double>[];
+    final timer = Timer(timeout, () {
+      if (!completer.isCompleted) completer.complete(null);
+    });
+    final sub = counts.listen(
+      (c) {
+        recent.add(c);
+        if (recent.length > window) recent.removeAt(0);
+        final mean = ScaleCalibrationMath.stableMean(
+          recent,
+          window: window,
+          tolerance: toleranceCounts,
+        );
+        if (mean != null && !completer.isCompleted) completer.complete(mean);
+      },
+      onError: (Object e) {
+        if (!completer.isCompleted) completer.completeError(e);
+      },
+      onDone: () {
+        if (!completer.isCompleted) completer.complete(null);
+      },
+    );
+    try {
+      return await completer.future;
+    } finally {
+      timer.cancel();
+      await releaseReading(sub);
+    }
+  }
+
+  /// 同 [cancelReading],給任意型別的讀數訂閱用。
+  static Future<void> releaseReading(StreamSubscription<Object?> sub) =>
+      sub.cancel().timeout(
+        const Duration(seconds: 1),
+        onTimeout: () => Log.i('scale: device did not release in time'),
+      );
+
+  /// 歸零 (§5.2 每天開機):讀穩定的原始值當新的 offset,斜率不變。
+  /// 回傳更新後的設定,由呼叫端存檔 ([HardwareService.tareScale])。
+  /// [base] 是要更新的設定 (預設為這個服務建立時的設定;存檔可能已經比它新)。
+  ///
+  /// 韌體雖然支援 `T` 指令,但這裡不送:韌體只輸出原始值,歸零完全在 App 端,
+  /// 送了反而可能讓韌體自己扣掉皮重,原始值就跟校正對不起來。
+  Future<ScaleSettings> tare({ScaleSettings? base, DateTime? now}) async {
+    final current = base ?? settings;
+    final cal = current.calibration;
+    if (cal == null || !current.supportsCalibration) {
+      throw const AppException(
+        AppErrorType.localValidation,
+        '秤尚未校正,請先在硬體設定做「秤校正」',
+        code: 'SCALE_NOT_CALIBRATED',
+      );
+    }
+    final zero = await waitStableCounts(
+      rawCounts(),
+      toleranceCounts:
+          AppConstants.scaleStableToleranceG / cal.slopeGPerCount.abs(),
+    );
+    if (zero == null) {
+      throw const AppException(
+        AppErrorType.localValidation,
+        '秤的讀數不穩定,請清空秤盤、不要碰觸後再按歸零',
+        code: 'SCALE_UNSTABLE',
+      );
+    }
+    return current.copyWith(
+      calibration: cal.copyWith(
+        offsetCounts: zero,
+        taredAt: now ?? DateTime.now(),
+      ),
     );
   }
 }

@@ -2,15 +2,18 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models/hardware_config.dart';
+import '../../data/models/scale_calibration.dart';
 import '../../services/hardware/hardware_service.dart';
 import '../../state/hardware_state.dart';
 import '../widgets/buttons.dart';
 import '../widgets/pill_field.dart';
+import 'scale_calibration_screen.dart';
 
 /// 機台硬體設定 (ARCHITECTURE.md §5.1):相機來源、秤、品質檢查、空秤參考照。
 class HardwareSettingsScreen extends StatefulWidget {
@@ -143,6 +146,44 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
       await state.startLiveWeight();
     }
   });
+
+  /// 改成序列埠時,若鮑率還是舊版預設 9600 (之前沒用過序列埠),
+  /// 帶入 ESP32 + HX711 韌體的 115200;使用者仍可改。
+  void _suggestFirmwareBaud(ScaleKind from, ScaleKind to) {
+    if (to != ScaleKind.serial || from == ScaleKind.serial) return;
+    if (_state.config.scale.kind == ScaleKind.serial) return;
+    if (_scaleBaud.text.trim() == '9600') {
+      _scaleBaud.text = '${ScaleSettings.defaultBaudRate}';
+    }
+  }
+
+  /// 開秤校正精靈 (§5.3);先套用畫面上的秤設定,並停掉即時讀數 (序列埠只能一個讀者)。
+  Future<void> _openScaleCalibration() => _applyThen(() async {
+    final state = context.read<HardwareState>();
+    await state.stopLiveWeight();
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<ScaleCalibration>(
+        builder: (_) => const ScaleCalibrationScreen(),
+      ),
+    );
+    if (mounted) setState(() => _config = state.config);
+  });
+
+  /// 歸零 (§5.2):只改 offset;即時讀數開著的話歸零後再開回來。
+  Future<void> _tareScale() async {
+    final state = context.read<HardwareState>();
+    final messenger = ScaffoldMessenger.of(context);
+    final wasLive = state.liveWeightRunning;
+    await _applyThen(() async {
+      await state.tareScale();
+      if (!mounted) return;
+      setState(() => _config = state.config);
+      if (state.error != null) return;
+      messenger.showSnackBar(const SnackBar(content: Text('秤已歸零')));
+      if (wasLive) await state.startLiveWeight();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -380,11 +421,12 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
                                   key: Key('scale-${k.name}'),
                                   label: k.label,
                                   selected: sc.kind == k,
-                                  onTap: () => setState(
-                                    () => _config = _config.copyWith(
+                                  onTap: () => setState(() {
+                                    _config = _config.copyWith(
                                       scale: sc.copyWith(kind: k),
-                                    ),
-                                  ),
+                                    );
+                                    _suggestFirmwareBaud(sc.kind, k);
+                                  }),
                                 ),
                             ],
                           ),
@@ -472,8 +514,47 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
                               ),
                               const SizedBox(width: 16),
                               Expanded(child: _LiveWeight(state: state)),
+                              if (sc.calibrated)
+                                PrimaryButton(
+                                  key: const Key('tare-scale'),
+                                  label: '歸零',
+                                  width: 110,
+                                  height: 54,
+                                  fontSize: 24,
+                                  background: AppColors.periwinkle,
+                                  loading: state.busy,
+                                  onPressed: _tareScale,
+                                ),
                             ],
                           ),
+                          if (sc.supportsCalibration) ...[
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                PrimaryButton(
+                                  key: const Key('scale-calibration'),
+                                  label: '秤校正',
+                                  width: 170,
+                                  height: 54,
+                                  fontSize: 24,
+                                  onPressed: state.busy
+                                      ? null
+                                      : _openScaleCalibration,
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    _calibrationSummary(sc.calibration),
+                                    key: const Key('scale-calibration-info'),
+                                    style: AppText.size(
+                                      17,
+                                      color: Colors.black87,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -486,6 +567,21 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
       ),
     );
   }
+}
+
+String _calibrationSummary(ScaleCalibration? cal) {
+  if (cal == null) {
+    return '尚未校正:數值直接當公克。ESP32 + HX711 (RAW 原始值) 請先做秤校正。';
+  }
+  final fmt = DateFormat('yyyy-MM-dd HH:mm');
+  final parts = [
+    '已校正 ${fmt.format(cal.calibratedAt.toLocal())}',
+    if (cal.r2 != null) 'R² ${cal.r2!.toStringAsFixed(5)}',
+    if (cal.maxAbsResidualG != null)
+      '最大殘差 ${cal.maxAbsResidualG!.toStringAsFixed(1)} g',
+    if (cal.taredAt != null) '歸零 ${fmt.format(cal.taredAt!.toLocal())}',
+  ];
+  return parts.join(' · ');
 }
 
 class _LiveWeight extends StatelessWidget {
