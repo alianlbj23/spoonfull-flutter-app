@@ -729,7 +729,7 @@ class RealSession:
         if not color or not depth:
             raise RuntimeError("沒有拿到完整的彩色 + 深度影格")
         units = getattr(depth, "get_units", None)
-        if units is not None and abs(float(units()) - self.depth_scale) > 1e-9:
+        if units is not None and abs(float(units()) - self.depth_scale) > 1e-4 * self.depth_scale:
             # 剛改 depth_units 時,佇列裡可能還有舊單位的影格:丟掉,不混進輸出
             if not self._warned_units:
                 log("丟掉深度單位與設定不同的影格 (剛套用 depth_units)")

@@ -7,7 +7,7 @@
 | 檔案 | 用途 |
 |---|---|
 | `spoonfull.py` | 互動選單。也是 HX711 開機服務本身 (服務以 `spoonfull.py hx711-bridge` 執行)。kiosk / HX711 systemd 服務與 udev 規則的內容都寫在這個檔案裡,安裝時寫到 `/etc/systemd/system/`、`/etc/udev/rules.d/99-spoonfull-hardware.rules` |
-| `realsense_bridge.py` | App 拍照時呼叫 (即時預覽與快門)。直接執行:`--probe` 偵測、`--once a.jpg a_depth.png a.json` 拍一張、`--mock` 沒相機時產生合成影像、`--serial <序號>` 指定相機、`--width 640 --height 480` 改解析度 |
+| `realsense_bridge.py` | App 拍照時呼叫 (即時預覽與快門)。直接執行:`--probe` 偵測、`--once a.png a_depth.png a.json [--frames 30]` 拍一張 (彩色無損 PNG + 原始深度 PNG + meta,格式見 [REALSENSE_CLIENT_SPEC.md](REALSENSE_CLIENT_SPEC.md) §1)、`--mock` 沒相機時產生合成影像、`--serial <序號>` 指定相機、`--write-default-settings` 產生相機設定檔 `~/.config/spoonfull/camera_settings.json` (已存在不覆蓋) |
 | `realsense_tool.py` | 相機校正 (選單「相機 → 相機校正」) |
 | `build-librealsense.sh` | 編譯 librealsense + pyrealsense2 (選單「相機 → 編譯 / 安裝相機驅動」)。參數:`--version v2.56.3`、`--jobs 2`、`--dir ~/librealsense`。產出的 `~/librealsense/build/librealsense2-*.deb` 可給下一台機台 `sudo dpkg -i` |
 | `spoonfull-recover.sh` | 自動更新的退路。kiosk 服務每次啟動 App 前執行 (`ExecStartPre`),CI 也會打包進 Release (§4) |
@@ -37,10 +37,10 @@ python3 deploy/spoonfull.py     # 1 安裝 / 更新機台 (App 已經在 /opt/sp
 
 | 項目 | App 設定 (設定 → 硬體設定) | 備註 |
 |---|---|---|
-| RealSense D435f | 來源 **RealSense D435f (RGB-D)**,序號留空 (只接一台) | 拍照同時輸出 RGB + 深度圖 (1280x720,mm,對齊到彩色) |
+| RealSense D435f | 來源 **RealSense D435f (RGB-D)**,序號留空 (只接一台) | 拍照同時輸出彩色 PNG (1280x720) + 原始深度圖 (848x480,未對齊,值 × `depth_scale_m` = 公尺) |
 | 沒有相機 (開發) | 來源 **選擇圖片** | 沒有深度圖 |
 | USB HID 秤 (Dymo / Stamps.com 類) | 類型 **USB HID 秤**,裝置 `/dev/hidraw0` | udev 規則開放 plugdev 群組;`cat /dev/hidraw0 \| xxd` 放東西應有資料 |
-| 序列埠秤或 HX711 + Arduino/ESP32 | 類型 **序列埠 / HX711 (USB)**,裝置 `/dev/ttyUSB0`、鮑率 | 微控制器每行輸出 `ST,GS,  123.4 g` 或純數字即可 |
+| 序列埠秤或 HX711 + Arduino/ESP32 | 類型 **序列埠 / HX711 (USB)**,裝置 `/dev/ttyUSB0`、鮑率 | 微控制器每行輸出 `ST,GS,  123.4 g` 或純數字即可;ESP32 + HX711 韌體見 [firmware/esp32_hx711](../firmware/esp32_hx711/README.md) (115200,送原始值 `RAW,<counts>`,換算在 App) |
 | HX711 直接接 GPIO | 類型 **HX711 (GPIO bridge)**,`127.0.0.1:9100` | 見 §1 |
 | 沒有秤 | 類型 **不使用秤** | 不送 `weight_g`,server 以菜單標準份量估算 |
 
