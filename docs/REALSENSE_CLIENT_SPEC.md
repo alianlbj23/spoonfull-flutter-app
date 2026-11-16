@@ -176,11 +176,14 @@ App 用 bridge meta + 紀錄資訊 + 秤組成,與 PDF 範例相同,另外多幾
 | 欄位 | 說明 |
 |---|---|
 | `image` | **color PNG** (`{uuid}.png`,`image/png`,1280×720 無損)。選擇圖片的開發流程仍可能是 JPEG |
-| `depth` | **原始深度** PNG (848×480,值 × `depth_scale_m` = 公尺,未對齊) |
-| `depth_meta` | 上面的 `meta.json` 全文。server 以 `schema_version == "1.0"` 辨識新格式 (舊格式是 `format: "spoonfull-rgbd/1"`) |
+| `depth_raw` | **原始深度** PNG 檔 (`{uuid}_depth.png`,`image/png`,848×480,值 × `depth_scale_m` = 公尺,未對齊) |
+| `meta` | 上面的 `meta.json` 檔 (`application/json`,檔名 `meta.json`,與本機存的檔案逐 byte 相同) |
 | `upload_type` | `meal` |
 | `meal_record_id` | = `meta.record_id` (配對餐前餐後用;回應裡的 `record_id` 仍是 server 的紀錄編號) |
 | `subject_code` | = `meta.subject_code` |
+
+**新格式不使用舊的 `depth` / `depth_meta` 欄位**:舊 server 會把它們當成「對齊到彩色、單位 mm」的舊格式而算錯;
+改用新欄位名,舊 server 只會忽略多出來的欄位 (等同只收到 RGB),新 server 讀 `depth_raw` + `meta`。
 
 舊欄位 (`bed_id`、`patient_id`、`meal_id`、`meal_time_slot`、`before_after`、`capture_time`、`device_id`、
 `client_record_id`、`weight_g`、`edge_result`) 全部照舊。
@@ -190,10 +193,10 @@ App 用 bridge meta + 紀錄資訊 + 秤組成,與 PDF 範例相同,另外多幾
 server 成功回應的 `data` 可帶:
 
 ```json
-"files": { "image": { "sha256": "…", "bytes": 1234 }, "depth": { "sha256": "…" }, "depth_meta": { "sha256": "…" } }
+"files": { "image": { "sha256": "…", "bytes": 1234 }, "depth_raw": { "sha256": "…" }, "meta": { "sha256": "…" } }
 ```
 
-(captures 端點的鍵是 `color` / `depth` / `meta`)。client 對送出的每個 part 算 SHA-256 (文字欄位以 UTF-8 bytes 計):
+(captures 端點的鍵是 `color` / `depth` / `meta`)。client 對送出的每個檔案 part 算 SHA-256:
 
 - 有回 `files`:**每個回傳的雜湊都要相符**才標記已同步;不符 → `UPLOAD_HASH_MISMATCH`,可重試 (重新上傳)。
 - 沒回 `files` (舊 server):照舊以 200 視為完成,log 記一次「server 沒回雜湊」。
