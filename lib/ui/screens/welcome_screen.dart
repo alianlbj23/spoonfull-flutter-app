@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../../l10n/l10n.dart';
+import '../../services/calibration_service.dart';
 import '../../state/device_state.dart';
 import '../../state/hardware_state.dart';
 import '../../state/record_state.dart';
@@ -74,13 +75,31 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
     );
   }
 
-  /// 每次開 App 第一次按「開始使用」要先通過空秤校正 (RealSense 機台);
+  /// 開機比對進行中 (拍一張空秤盤,約 1 秒):「開始使用」顯示轉圈,不能重複按。
+  bool _checking = false;
+
+  /// 每次開 App 第一次按「開始使用」(RealSense 機台) 先把秤盤的 ArUco 標記和上次
+  /// 空秤校正比對:沒有偏移就直接進病房列表;有偏移 (或比不出來) 才進開機校正,
   /// 沒通過或中途返回就留在歡迎畫面。
   Future<void> _start() async {
+    if (_checking) return;
     final hardware = context.read<HardwareState>();
     if (hardware.startupCalibrationDue) {
-      final passed = await StartupCalibrationScreen.open(context);
-      if (passed != true || !mounted) return;
+      setState(() => _checking = true);
+      final StartupPlaneCheck check;
+      try {
+        check = await hardware.checkStartupPlane();
+      } finally {
+        if (mounted) setState(() => _checking = false);
+      }
+      if (!mounted) return;
+      if (!check.ok) {
+        final passed = await StartupCalibrationScreen.open(
+          context,
+          reason: check.message,
+        );
+        if (passed != true || !mounted) return;
+      }
     }
     if (!mounted) return;
     unawaited(
@@ -149,7 +168,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
               width: 402,
               height: 132,
               fontSize: 64,
-              loading: initializing,
+              loading: initializing || _checking,
               onPressed: ready
                   ? _start
                   : needsPairing

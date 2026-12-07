@@ -21,12 +21,15 @@ import '../widgets/buttons.dart';
 ///
 /// 合格才回傳 true (歡迎畫面才會進病房列表)。不合格或出錯只能重試或返回,沒有略過。
 class StartupCalibrationScreen extends StatefulWidget {
-  const StartupCalibrationScreen({super.key});
+  const StartupCalibrationScreen({super.key, this.reason = ''});
 
-  static Future<bool?> open(BuildContext context) =>
+  /// 為什麼要校正 (開機比對的結果,第 1 步顯示);空字串不顯示。
+  final String reason;
+
+  static Future<bool?> open(BuildContext context, {String reason = ''}) =>
       Navigator.of(context, rootNavigator: true).push(
         MaterialPageRoute<bool>(
-          builder: (_) => const StartupCalibrationScreen(),
+          builder: (_) => StartupCalibrationScreen(reason: reason),
         ),
       );
 
@@ -297,6 +300,14 @@ class _StartupCalibrationScreenState extends State<StartupCalibrationScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (widget.reason.isNotEmpty) ...[
+                Text(
+                  widget.reason,
+                  key: const Key('startup-reason'),
+                  style: AppText.size(26, color: AppColors.navy),
+                ),
+                const SizedBox(height: 14),
+              ],
               _body(tr('1. 把秤盤上的東西全部拿走,只留底墊和 4 個標記')),
               const SizedBox(height: 12),
               _body(tr('2. 手和袖子離開畫面')),

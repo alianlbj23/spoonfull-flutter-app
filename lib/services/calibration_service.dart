@@ -191,6 +191,45 @@ class DailyCheckRun {
   }
 }
 
+/// [CalibrationService.checkStartupPlane] 的判定。
+enum StartupPlaneVerdict {
+  /// 和上次合格的空秤校正一樣,可以直接開始使用。
+  same,
+
+  /// 相機或秤盤被移動過。
+  moved,
+
+  /// 這台機器還沒有合格的空秤校正 (或沒有可比對的參考標記)。
+  noCalibration,
+
+  /// 比不出來 (標記被擋住、相機不回報標記、拍攝失敗)。
+  unknown,
+}
+
+/// 開 App 時的比對結果:[ok] 就放行,否則要先重做空秤校正。
+class StartupPlaneCheck {
+  const StartupPlaneCheck(this.verdict, {this.drift = PlaneDrift.unknown});
+
+  static const passed = StartupPlaneCheck(StartupPlaneVerdict.same);
+
+  final StartupPlaneVerdict verdict;
+  final PlaneDrift drift;
+
+  bool get ok => verdict == StartupPlaneVerdict.same;
+
+  /// 給操作的人看:為什麼要重新校正。
+  String get message => switch (verdict) {
+    StartupPlaneVerdict.same => '',
+    StartupPlaneVerdict.moved when drift.moved => tr(
+      '相機或秤盤和上次校正時的位置不一樣 ({drift}),要重新校正。',
+      {'drift': drift.summary},
+    ),
+    StartupPlaneVerdict.moved => tr('相機或秤盤被移動過,要重新校正。'),
+    StartupPlaneVerdict.noCalibration => tr('這台機器還沒有合格的空秤校正,要先校正。'),
+    StartupPlaneVerdict.unknown => tr('無法確認相機和秤盤的位置和上次校正時一樣,要重新校正。'),
+  };
+}
+
 /// 空秤校正與每日檢查 (《RealSense 便當攝食量測實驗流程》3-4、U2):
 /// 機台只拍空秤盤 (RGB + 原始深度中位數 + capture_meta) 上傳,世界座標由 server 計算與保管,
 /// server 當場回合格 / 不合格,這裡把結果顯示給操作的人並寫進本機校正紀錄。
@@ -243,16 +282,61 @@ class CalibrationService {
     return isToday(lastDailyCheck) || isToday(lastCalibration);
   }
 
-  /// 這次開 App 之後已經有一次合格的空秤校正 (只記在記憶體,App 重開就要重做)。
+  /// 這次開 App 已經確認過世界座標能用:開機比對沒有偏移,或做了一次合格的空秤校正
+  /// (只記在記憶體,App 重開就要重新確認)。
   bool _calibratedThisSession = false;
 
-  /// 開始使用前必須先做空秤校正:每次開 App 都要做一次,合格才能進病房列表。
-  /// 沒有深度相機的機台不適用。
+  /// 開始使用前還要確認世界座標能不能用 ([checkStartupPlane]):每次開 App 一次,
+  /// 確認過才能進病房列表。沒有深度相機的機台不適用。
   bool get startupCalibrationDue => applicable && !_calibratedThisSession;
 
-  /// 測試用:當作這次開 App 已經校正過 (不經過開機校正畫面就進病房列表)。
+  /// 測試用:當作這次開 App 已經確認過 (不經過開機比對與校正就進病房列表);
+  /// 傳 false 則當作 App 剛重開。
   @visibleForTesting
-  void markCalibratedThisSession() => _calibratedThisSession = true;
+  void markCalibratedThisSession([bool done = true]) =>
+      _calibratedThisSession = done;
+
+  /// 開 App 時拍一張空秤盤,把 4 個 ArUco 標記和上次合格的空秤校正比
+  /// ([PlaneDrift]):沒有偏移就放行 (之後 [startupCalibrationDue] 為 false),
+  /// 否則回傳要重做空秤校正的原因。只在機台上比對,不上傳、不需要連線。
+  ///
+  /// 以下都算「要校正」:沒有合格的校正或沒有參考標記、之前已經記下要重新校正、
+  /// 這次沒有 4 個標記都比到 (被擋住、相機不回報標記)、位置或深度超過門檻、拍攝失敗。
+  Future<StartupPlaneCheck> checkStartupPlane() async {
+    if (!startupCalibrationDue) return StartupPlaneCheck.passed;
+    final reference = planeReference;
+    if (lastCalibration?.ok != true || reference == null) {
+      return const StartupPlaneCheck(StartupPlaneVerdict.noCalibration);
+    }
+    if (recalibrationNeeded) {
+      return const StartupPlaneCheck(StartupPlaneVerdict.moved);
+    }
+    final CaptureResult capture;
+    try {
+      capture = await _hardware.captureForCalibration(
+        frames: AppConstants.mealDepthFrames,
+      );
+    } on Object catch (e) {
+      Log.e('startup plane check', e);
+      return const StartupPlaneCheck(StartupPlaneVerdict.unknown);
+    }
+    await HardwareService.discardCapture(capture.imagePath);
+    final drift = capture.planeDrift;
+    Log.i('startup plane check: $drift');
+    if (drift.moved) {
+      await _storage.saveRecalibrationNeeded(true);
+      return StartupPlaneCheck(StartupPlaneVerdict.moved, drift: drift);
+    }
+    if (drift.verdict != PlaneVerdict.same ||
+        drift.compared < startupMarkersRequired) {
+      return StartupPlaneCheck(StartupPlaneVerdict.unknown, drift: drift);
+    }
+    _calibratedThisSession = true;
+    return StartupPlaneCheck(StartupPlaneVerdict.same, drift: drift);
+  }
+
+  /// 開機比對要 4 個標記都比到才算數 (少一個就看不出秤盤有沒有轉動或傾斜)。
+  static const startupMarkersRequired = 4;
 
   /// 需要提醒操作的人做每日檢查。
   bool get dailyCheckDue => applicable && !checkedToday;

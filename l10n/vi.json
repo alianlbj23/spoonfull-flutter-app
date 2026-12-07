@@ -502,5 +502,9 @@
  "這台相機沒有即時畫面": "Camera này không có hình trực tiếp",
  "這台相機無法即時偵測標記。請自己確認 4 個標記都沒有被擋住,再按「開始校正」。": "Camera này không tự phát hiện marker trực tiếp được. Hãy tự kiểm tra 4 marker không bị che, rồi bấm \"Bắt đầu hiệu chuẩn\".",
  "開始使用前的校正": "Hiệu chuẩn trước khi dùng",
- "開始校正": "Bắt đầu hiệu chuẩn"
+ "開始校正": "Bắt đầu hiệu chuẩn",
+ "相機或秤盤和上次校正時的位置不一樣 ({drift}),要重新校正。": "Vị trí camera hoặc đĩa cân khác với lần hiệu chuẩn trước ({drift}), cần hiệu chuẩn lại.",
+ "相機或秤盤被移動過,要重新校正。": "Camera hoặc đĩa cân đã bị xê dịch, cần hiệu chuẩn lại.",
+ "這台機器還沒有合格的空秤校正,要先校正。": "Thiết bị chưa có hiệu chuẩn cân trống đạt, cần hiệu chuẩn trước.",
+ "無法確認相機和秤盤的位置和上次校正時一樣,要重新校正。": "Không xác nhận được vị trí camera và đĩa cân giống lần hiệu chuẩn trước, cần hiệu chuẩn lại."
 }

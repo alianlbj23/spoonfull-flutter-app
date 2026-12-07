@@ -106,7 +106,78 @@ Future<void> _send(
   await tester.pump();
 }
 
+/// 先做一次合格的空秤校正 (留下比對用的參考標記),再當作 App 重開。
+Future<void> _calibrateThenRestart(WidgetTester tester, TestEnv env) async {
+  final record = await tester.runAsync(
+    () => env.services.calibration.run(CalibrationKind.calibration),
+  );
+  expect(record!.ok, isTrue);
+  env.services.calibration.markCalibratedThisSession(false);
+  expect(env.services.calibration.startupCalibrationDue, isTrue);
+}
+
 void main() {
+  testWidgets('start skips calibration when the markers match the last '
+      'calibration', (tester) async {
+    final env = await _pairedEnv(_MarkerCamera());
+    await _calibrateThenRestart(tester, env);
+    await _pumpApp(tester, env);
+
+    await _tap(tester, 'start-button');
+    await _until(tester, () => _has('room-R101'), what: 'room list');
+    await tester.pumpAndSettle();
+    expect(find.byType(StartupCalibrationScreen), findsNothing);
+    expect(env.services.calibration.startupCalibrationDue, isFalse);
+    // 比對只在機台上做:沒有多上傳一次校正。
+    expect(_api(env).calibrationUploads, hasLength(1));
+    expect(tester.takeException(), isNull);
+    await _teardown(tester, env);
+  });
+
+  testWidgets('start works offline when the markers match', (tester) async {
+    final env = await _pairedEnv(_MarkerCamera());
+    await _calibrateThenRestart(tester, env);
+    env.connectivity.online = false;
+    await _pumpApp(tester, env);
+
+    await _tap(tester, 'start-button');
+    // 離線時病房列表沒有資料可顯示,看有沒有進到主畫面 (側邊欄)。
+    await _until(tester, () => _has('side-rail'), what: 'main shell');
+    await tester.pumpAndSettle();
+    expect(find.byType(StartupCalibrationScreen), findsNothing);
+    expect(env.services.calibration.startupCalibrationDue, isFalse);
+    expect(_api(env).calibrationUploads, hasLength(1));
+    await _teardown(tester, env);
+  });
+
+  testWidgets('start asks for calibration when the markers moved', (
+    tester,
+  ) async {
+    final env = await _pairedEnv(_MarkerCamera());
+    await _calibrateThenRestart(tester, env);
+    // 參考標記改成偏 30 px (門檻 12 px):等於相機或秤盤被移動過。
+    final reference = env.services.calibration.planeReference!;
+    await env.services.storage.savePlaneReference([
+      for (final m in reference)
+        {...m.toJson(), 'center_px': [m.x + 30, m.y]},
+    ]);
+    await _pumpApp(tester, env);
+
+    await _tap(tester, 'start-button');
+    await _until(tester, () => _has('startup-reason'), what: 'wizard');
+    await tester.pumpAndSettle();
+    expect(find.byType(StartupCalibrationScreen), findsOneWidget);
+    expect(
+      tester.widget<Text>(find.byKey(const Key('startup-reason'))).data,
+      contains('30 px'),
+    );
+    expect(env.services.calibration.recalibrationNeeded, isTrue);
+    expect(env.services.calibration.startupCalibrationDue, isTrue);
+    expect(find.byKey(const Key('room-R101')), findsNothing);
+    expect(tester.takeException(), isNull);
+    await _teardown(tester, env);
+  });
+
   testWidgets('start is blocked until the calibration passes with all 4 '
       'markers visible', (tester) async {
     final camera = _MarkerCamera();

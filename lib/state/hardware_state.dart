@@ -169,9 +169,19 @@ class HardwareState extends ChangeNotifier {
     }
   }
 
-  /// 每次開 App 都要先做一次合格的空秤校正才能開始使用
+  /// 每次開 App 都要先確認世界座標能用才能開始使用
   /// ([CalibrationService.startupCalibrationDue])。
   bool get startupCalibrationDue => _services.calibration.startupCalibrationDue;
+
+  /// 開 App 時把秤盤標記和上次校正比對;沒偏移就放行,否則回傳要校正的原因
+  /// ([CalibrationService.checkStartupPlane])。
+  Future<StartupPlaneCheck> checkStartupPlane() async {
+    try {
+      return await _services.calibration.checkStartupPlane();
+    } finally {
+      notifyListeners();
+    }
+  }
 
   /// 相機能即時預覽 (開機校正用它確認 4 個標記都看得到)。
   bool get previewSupported => _services.hardware.previewSupported;

@@ -502,5 +502,9 @@
  "這台相機沒有即時畫面": "Walang live na kuha ang camera na ito",
  "這台相機無法即時偵測標記。請自己確認 4 個標記都沒有被擋住,再按「開始校正」。": "Hindi kayang hanapin ng camera na ito ang mga marker nang live. Tingnan mo mismo na walang natatakpan sa 4 na marker, saka pindutin ang \"Simulan ang calibration\".",
  "開始使用前的校正": "Calibration bago gamitin",
- "開始校正": "Simulan ang calibration"
+ "開始校正": "Simulan ang calibration",
+ "相機或秤盤和上次校正時的位置不一樣 ({drift}),要重新校正。": "Iba ang posisyon ng camera o plato ng timbangan kumpara sa huling calibration ({drift}), kailangang mag-calibrate ulit.",
+ "相機或秤盤被移動過,要重新校正。": "Nagalaw ang camera o plato ng timbangan, kailangang mag-calibrate ulit.",
+ "這台機器還沒有合格的空秤校正,要先校正。": "Wala pang pasadong calibration na walang laman ang timbangan sa device na ito, mag-calibrate muna.",
+ "無法確認相機和秤盤的位置和上次校正時一樣,要重新校正。": "Hindi matiyak na pareho pa ang posisyon ng camera at plato ng timbangan sa huling calibration, kailangang mag-calibrate ulit."
 }

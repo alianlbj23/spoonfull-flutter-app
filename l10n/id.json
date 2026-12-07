@@ -502,5 +502,9 @@
  "這台相機沒有即時畫面": "Kamera ini tidak punya tampilan langsung",
  "這台相機無法即時偵測標記。請自己確認 4 個標記都沒有被擋住,再按「開始校正」。": "Kamera ini tidak bisa mendeteksi penanda secara langsung. Periksa sendiri bahwa 4 penanda tidak tertutup, lalu tekan \"Mulai kalibrasi\".",
  "開始使用前的校正": "Kalibrasi sebelum mulai",
- "開始校正": "Mulai kalibrasi"
+ "開始校正": "Mulai kalibrasi",
+ "相機或秤盤和上次校正時的位置不一樣 ({drift}),要重新校正。": "Posisi kamera atau piringan timbangan berbeda dari kalibrasi terakhir ({drift}), perlu kalibrasi ulang.",
+ "相機或秤盤被移動過,要重新校正。": "Kamera atau piringan timbangan bergeser, perlu kalibrasi ulang.",
+ "這台機器還沒有合格的空秤校正,要先校正。": "Perangkat ini belum punya kalibrasi timbangan kosong yang lulus, kalibrasi dulu.",
+ "無法確認相機和秤盤的位置和上次校正時一樣,要重新校正。": "Tidak dapat memastikan posisi kamera dan piringan timbangan sama seperti kalibrasi terakhir, perlu kalibrasi ulang."
 }
