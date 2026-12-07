@@ -181,6 +181,22 @@ void main() {
         settings: const ScaleSettings(kind: ScaleKind.mock, mockWeightG: 512),
       );
       final w = await service.readStable(timeout: const Duration(seconds: 3));
+      // 模擬秤前幾筆帶隨機抖動 (±20 g):剛好落在穩定視窗 (2 g) 內的那筆會被算進平均,
+      // 所以平均最多差不到 1 g,不是剛好 512。(原本容許 0.01 g,CI 上偶爾會失敗。)
+      expect(w!.grams, closeTo(512, 1));
+      expect(w.stable, isTrue);
+    });
+
+    test('mock reader without jitter reads the configured weight exactly', () async {
+      final service = ScaleService(
+        const MockScaleReader(
+          grams: 512,
+          interval: Duration(milliseconds: 1),
+          unstableReadings: 0,
+        ),
+        settings: const ScaleSettings(kind: ScaleKind.mock, mockWeightG: 512),
+      );
+      final w = await service.readStable(timeout: const Duration(seconds: 3));
       expect(w!.grams, closeTo(512, 0.01));
       expect(w.stable, isTrue);
     });
