@@ -37,9 +37,10 @@ class GrayImage {
     final data = Uint8List(image.width * image.height);
     var i = 0;
     for (final p in image) {
-      data[i++] = (0.299 * p.r + 0.587 * p.g + 0.114 * p.b)
-          .round()
-          .clamp(0, 255);
+      data[i++] = (0.299 * p.r + 0.587 * p.g + 0.114 * p.b).round().clamp(
+        0,
+        255,
+      );
     }
     return GrayImage(image.width, image.height, data);
   }

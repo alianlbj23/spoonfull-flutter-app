@@ -1,12 +1,19 @@
+import '../../l10n/l10n.dart';
+
 /// 拍照品質問題 (ARCHITECTURE.md §5.1:過暗、過亮、模糊、餐盒不在畫面)。
 enum QualityIssue {
-  tooDark('照片過暗,請開補光燈後重拍'),
-  tooBright('照片過亮,請調整補光或角度後重拍'),
-  blurry('照片模糊,請穩定相機後重拍'),
-  trayMissing('畫面中沒有餐盒,請把餐盒放到秤上後重拍');
+  tooDark,
+  tooBright,
+  blurry,
+  trayMissing;
 
-  const QualityIssue(this.message);
-  final String message;
+  /// 給使用者看的說明 (跟著介面語言翻譯)。
+  String get message => switch (this) {
+    QualityIssue.tooDark => tr('照片過暗,請開補光燈後重拍'),
+    QualityIssue.tooBright => tr('照片過亮,請調整補光或角度後重拍'),
+    QualityIssue.blurry => tr('照片模糊,請穩定相機後重拍'),
+    QualityIssue.trayMissing => tr('畫面中沒有餐盒,請把餐盒放到秤上後重拍'),
+  };
 
   static QualityIssue? tryParse(String? v) {
     for (final i in QualityIssue.values) {

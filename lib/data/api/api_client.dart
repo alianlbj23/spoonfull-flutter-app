@@ -8,6 +8,7 @@ import 'package:http_parser/http_parser.dart';
 import '../../config/app_constants.dart';
 import '../../core/errors/app_exception.dart';
 import '../../core/utils/logger.dart';
+import '../../l10n/l10n.dart';
 import '../models/api_models.dart';
 
 typedef TokenProvider = Future<String?> Function();
@@ -67,6 +68,21 @@ class UnauthorizedInterceptor extends ApiInterceptor {
 }
 
 /// 封裝後端統一回應格式 `{success, data, error}`。
+/// multipart 上傳的一個檔案欄位。
+class UploadPart {
+  const UploadPart({
+    required this.field,
+    required this.bytes,
+    required this.fileName,
+    required this.mimeType,
+  });
+
+  final String field;
+  final List<int> bytes;
+  final String fileName;
+  final String mimeType;
+}
+
 class ApiClient {
   ApiClient({
     required this.baseUrlProvider,
@@ -85,9 +101,9 @@ class ApiClient {
   Uri _uri(String path, [Map<String, String>? query]) {
     final base = baseUrlProvider();
     if (base == null || base.isEmpty) {
-      throw const AppException(
+      throw AppException(
         AppErrorType.localValidation,
-        '尚未設定伺服器位址',
+        tr('尚未設定伺服器位址'),
         code: 'NO_SERVER',
       );
     }
@@ -96,10 +112,7 @@ class ApiClient {
     return q.isEmpty ? uri : uri.replace(queryParameters: q);
   }
 
-  Future<Map<String, Object?>> get(
-    String path, {
-    Map<String, String>? query,
-  }) {
+  Future<Map<String, Object?>> get(String path, {Map<String, String>? query}) {
     final request = http.Request('GET', _uri(path, query))
       ..headers['Content-Type'] = 'application/json';
     return _send(request, AppConstants.requestTimeout);
@@ -120,21 +133,20 @@ class ApiClient {
   Future<Map<String, Object?>> postMultipart(
     String path, {
     required Map<String, String> fields,
-    required String fileField,
-    required List<int> fileBytes,
-    required String fileName,
-    required String mimeType,
+    required List<UploadPart> files,
   }) {
     final request = http.MultipartRequest('POST', _uri(path))
-      ..fields.addAll(fields)
-      ..files.add(
+      ..fields.addAll(fields);
+    for (final f in files) {
+      request.files.add(
         http.MultipartFile.fromBytes(
-          fileField,
-          fileBytes,
-          filename: fileName,
-          contentType: MediaType.parse(mimeType),
+          f.field,
+          f.bytes,
+          filename: f.fileName,
+          contentType: MediaType.parse(f.mimeType),
         ),
       );
+    }
     return _send(request, AppConstants.uploadTimeout);
   }
 
@@ -196,24 +208,33 @@ class ApiClient {
     } on TimeoutException {
       throw _fail(
         request,
-        const AppException(AppErrorType.timeout, '連線逾時,請檢查網路'),
+        AppException(AppErrorType.timeout, tr('連線逾時,請檢查網路')),
       );
     } on http.ClientException catch (e) {
       throw _fail(
         request,
-        AppException(AppErrorType.network, '無法連線到伺服器: ${e.message}'),
+        AppException(
+          AppErrorType.network,
+          tr('無法連線到伺服器: {error}', {'error': e.message}),
+        ),
       );
     } on TlsException catch (e) {
       // 憑證 / 交握失敗 (例如代理換了憑證、機台時鐘錯誤導致憑證「尚未生效」)。
       throw _fail(
         request,
-        AppException(AppErrorType.network, '無法建立加密連線: ${e.message}'),
+        AppException(
+          AppErrorType.network,
+          tr('無法建立加密連線: {error}', {'error': e.message}),
+        ),
       );
     } on IOException catch (e) {
       // SocketException、HttpException 等,一律當成暫時性的連線問題。
       throw _fail(
         request,
-        AppException(AppErrorType.network, '無法連線到伺服器: $e'),
+        AppException(
+          AppErrorType.network,
+          tr('無法連線到伺服器: {error}', {'error': e}),
+        ),
       );
     }
     for (final i in _interceptors) {
@@ -260,7 +281,7 @@ class ApiClient {
       if (status >= 500) {
         return AppException(
           AppErrorType.server,
-          '伺服器故障,請稍後重試',
+          tr('伺服器故障,請稍後重試'),
           statusCode: status,
           retryable: true,
           retryAfter: retryAfter,
@@ -269,8 +290,8 @@ class ApiClient {
       return AppException(
         AppErrorType.parse,
         status >= 200 && status < 300
-            ? '伺服器回應格式錯誤'
-            : '伺服器回應異常 (HTTP $status),可能被代理或防火牆攔截',
+            ? tr('伺服器回應格式錯誤')
+            : tr('伺服器回應異常 (HTTP {status}),可能被代理或防火牆攔截', {'status': status}),
         statusCode: status,
         retryable: true,
         retryAfter: retryAfter,
@@ -302,17 +323,17 @@ class ApiClient {
     );
 
     if (status == 401 || code == 'TOKEN_EXPIRED') {
-      return make(AppErrorType.unauthorized, '認證失敗,需要重新配對');
+      return make(AppErrorType.unauthorized, tr('認證失敗,需要重新配對'));
     }
-    if (status == 403) return make(AppErrorType.forbidden, '無權限操作此資源');
-    if (status == 422) return make(AppErrorType.validation, '資料驗證失敗');
-    if (status >= 500) return make(AppErrorType.server, '伺服器故障,請稍後重試');
-    if (status >= 400) return make(AppErrorType.client, '請求參數錯誤');
+    if (status == 403) return make(AppErrorType.forbidden, tr('無權限操作此資源'));
+    if (status == 422) return make(AppErrorType.validation, tr('資料驗證失敗'));
+    if (status >= 500) return make(AppErrorType.server, tr('伺服器故障,請稍後重試'));
+    if (status >= 400) return make(AppErrorType.client, tr('請求參數錯誤'));
     // 2xx / 3xx 但 success != true
     if (code != null) return make(AppErrorType.client, code);
     return AppException(
       AppErrorType.parse,
-      '伺服器回應格式錯誤',
+      tr('伺服器回應格式錯誤'),
       statusCode: status,
       retryable: true,
       retryAfter: retryAfter,

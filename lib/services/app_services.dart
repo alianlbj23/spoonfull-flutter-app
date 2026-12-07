@@ -5,6 +5,8 @@ import '../data/api/mock_api_repository.dart';
 import '../data/local/app_database.dart';
 import '../data/local/preferences_storage.dart';
 import '../data/local/secure_token_storage.dart';
+import '../l10n/l10n.dart';
+import 'calibration_service.dart';
 import 'connectivity_service.dart';
 import 'device_pairing_service.dart';
 import 'error_handling_service.dart';
@@ -27,6 +29,7 @@ class AppServices {
     required this.queue,
     required this.hardware,
     required this.records,
+    required this.calibration,
     required this.sync,
     required this.updates,
     required this.database,
@@ -40,6 +43,7 @@ class AppServices {
   final OfflineQueueService queue;
   final HardwareService hardware;
   final RecordService records;
+  final CalibrationService calibration;
   final SyncService sync;
   final UpdateService updates;
   final AppDatabase database;
@@ -54,11 +58,14 @@ class AppServices {
     RealtimeService? realtime,
     UpdateService? updates,
   }) async {
+    final preferences = prefs ?? await PreferencesStorage.create();
+    // 資料庫開啟失敗時，啟動錯誤畫面也沿用已儲存的語言。
+    L10n.language.value = AppLanguage.parse(preferences.readLanguage());
     final db = database ?? await AppDatabase.open();
     final storage = LocalStorageService(
-      prefs: prefs ?? await PreferencesStorage.create(),
-      // Linux kiosk 沒有 keyring 時自動退回檔案儲存 (ARCHITECTURE.md §5.1)。
-      tokens: tokens ?? FallbackTokenStorage(),
+      prefs: preferences,
+      // Linux 一律存檔案,不碰 keyring (會跳密碼視窗);見 defaultTokenStorage。
+      tokens: tokens ?? defaultTokenStorage(),
       database: db,
     );
     final errors = ErrorHandlingService();
@@ -120,6 +127,12 @@ class AppServices {
       queue: queue,
       hardware: hardware,
       records: records,
+      calibration: CalibrationService(
+        api: repo,
+        hardware: hardware,
+        storage: storage,
+        connectivity: conn,
+      ),
       sync: sync,
       updates: updates ?? UpdateService(connectivity: conn),
       database: db,

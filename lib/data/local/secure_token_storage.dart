@@ -145,6 +145,14 @@ class FallbackTokenStorage implements TokenStorage {
   }
 }
 
+/// 這個平台預設的 token 儲存。
+///
+/// Linux 一律用檔案 (0600),不碰 keyring:桌面環境的 keyring 還沒建立或被鎖住時,
+/// 系統會跳出「Choose password for new keyring」之類的視窗等人輸入密碼,
+/// 機台的使用者不會處理,配對就卡在那裡。其他平台先用系統安全儲存,失敗才退回檔案。
+TokenStorage defaultTokenStorage() =>
+    Platform.isLinux ? FileTokenStorage() : FallbackTokenStorage();
+
 /// 測試用記憶體實作。
 class InMemoryTokenStorage implements TokenStorage {
   AuthToken? _token;

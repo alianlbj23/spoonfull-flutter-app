@@ -12,8 +12,7 @@ class AuthToken {
   final int tokenAcquiredAt;
   final int? tokenExpiresAt;
 
-  bool get isExpired =>
-      tokenExpiresAt != null && nowUnix() >= tokenExpiresAt!;
+  bool get isExpired => tokenExpiresAt != null && nowUnix() >= tokenExpiresAt!;
 
   Map<String, Object?> toJson() => {
     'device_token': deviceToken,

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
+import '../../l10n/l10n.dart';
 import 'app_assets.dart';
 import 'icons.dart';
 
@@ -30,6 +31,7 @@ class MealTicket extends StatelessWidget {
   final double width;
   final double height;
 
+  static final _cjk = RegExp(r'[\u4e00-\u9fff]');
   static const double _notchY = 68;
   static const double _bottomLineY = 296;
 
@@ -66,16 +68,28 @@ class MealTicket extends StatelessWidget {
                 child: Center(
                   child: FittedBox(
                     fit: BoxFit.scaleDown,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (final ch in title.characters)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                            child: Text(ch, style: textStyle),
+                    // 中文一字一行直排;其他語言 (拉丁字母、泰文) 拆成單字直排沒辦法讀,
+                    // 整句轉 90 度沿著票券由下往上排。
+                    child: _cjk.hasMatch(title)
+                        ? Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              for (final ch in title.characters)
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 12,
+                                  ),
+                                  child: Text(ch, style: textStyle),
+                                ),
+                            ],
+                          )
+                        : Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: RotatedBox(
+                              quarterTurns: 3,
+                              child: Text(title, style: textStyle),
+                            ),
                           ),
-                      ],
-                    ),
                   ),
                 ),
               ),
@@ -107,10 +121,22 @@ class _StatusIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (icon, color, label) = switch (status) {
-      TicketStatus.none => (Icons.close_rounded, AppColors.statusRed, '未拍攝'),
-      TicketStatus.synced => (Icons.check_rounded, AppColors.success, '已上傳'),
-      TicketStatus.pending => (Icons.schedule_rounded, AppColors.orangeText, '待上傳'),
-      TicketStatus.failed => (Icons.error_rounded, AppColors.error, '上傳失敗'),
+      TicketStatus.none => (
+        Icons.close_rounded,
+        AppColors.statusRed,
+        tr('未拍攝'),
+      ),
+      TicketStatus.synced => (
+        Icons.check_rounded,
+        AppColors.success,
+        tr('已上傳'),
+      ),
+      TicketStatus.pending => (
+        Icons.schedule_rounded,
+        AppColors.orangeText,
+        tr('待上傳'),
+      ),
+      TicketStatus.failed => (Icons.error_rounded, AppColors.error, tr('上傳失敗')),
     };
     return Tooltip(
       message: label,
@@ -128,14 +154,14 @@ class _TicketPainter extends CustomPainter {
     const notch = 10.0;
     final outline = Path()
       ..addRRect(
-        RRect.fromRectAndRadius(
-          Offset.zero & size,
-          const Radius.circular(10),
-        ),
+        RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(10)),
       );
     final notches = Path()
       ..addOval(
-        Rect.fromCircle(center: const Offset(0, MealTicket._notchY), radius: notch),
+        Rect.fromCircle(
+          center: const Offset(0, MealTicket._notchY),
+          radius: notch,
+        ),
       )
       ..addOval(
         Rect.fromCircle(

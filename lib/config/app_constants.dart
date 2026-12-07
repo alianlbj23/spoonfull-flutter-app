@@ -4,11 +4,19 @@ class AppConstants {
 
   // --- API endpoints (ARCHITECTURE.md §6.1) ---
   // 路徑結尾一律有斜線,避免 Django APPEND_SLASH 轉址丟掉 POST body。
-  static const String devicePairPath = 'api/machine/pair/';
+  /// 配對 (Device Authorization Flow,docs/API.md §4.1):機台取碼 → 管理員在網頁核准 → 機台輪詢。
+  static const String pairStartPath = 'api/machine/pair/start/';
+  static const String pairPollPath = 'api/machine/pair/poll/';
+
+  /// 已配對機台的身分 (device_id / device_name / location),啟動時確認 token 仍有效。
+  static const String mePath = 'api/machine/me/';
   static const String roomDataPath = 'api/machine/rooms/';
   static const String bedDataPath = 'api/machine/beds/';
   static const String mealDataPath = 'api/machine/meals/';
   static const String mealRecordPath = 'api/machine/records/';
+
+  /// 空秤校正 / 每日檢查 (PDF「資料上傳規格」U2):沒有住民、沒有菜,server 當場回結果。
+  static const String calibrationPath = 'api/machine/calibrations/';
 
   /// 健康檢查 (不需認證):回 `status`、`server_time`、`api_version`。
   /// 舊版 server 沒有這支 (404) 時退回「有任何 HTTP 回應就算可達」。
@@ -26,8 +34,15 @@ class AppConstants {
   /// (capture_time 與 token 期限都靠機台時鐘)。
   static const Duration clockSkewTolerance = Duration(seconds: 120);
 
-  /// 配對被限流 (429 THROTTLED) 且沒有 Retry-After 時,停用配對按鈕的時間。
-  static const Duration pairingThrottleDefault = Duration(seconds: 60);
+  // --- 配對輪詢 (server 沒給時的預設值) ---
+  /// `pair/start/` 回應沒有 `interval` 時的輪詢間隔。
+  static const Duration pairingDefaultInterval = Duration(seconds: 5);
+
+  /// 收到 429 SLOW_DOWN 時,輪詢間隔加長這麼多。
+  static const Duration pairingSlowDownStep = Duration(seconds: 5);
+
+  /// `pair/start/` 回應沒有 `expires_in` 時,配對碼的有效時間。
+  static const Duration pairingDefaultExpiry = Duration(minutes: 10);
 
   // --- 快取有效期 (規格 7.3) ---
   static const Duration roomBedCacheTtl = Duration(hours: 1);
@@ -88,11 +103,38 @@ class AppConstants {
   static const int uploadMaxLongSide = 1280;
   static const int uploadJpegQuality = 80;
 
-  // --- 相機擷取 (預設解析度與暖機張數;USB 相機前幾張常曝光不足) ---
+  // --- 相機擷取 (RealSense D435f,deploy/realsense_bridge.py) ---
+  /// 擷取解析度。深度最高 1280x720,與 [uploadMaxLongSide] 相同,
+  /// 所以 RGB 不會再縮放,深度圖與上傳的照片逐像素對齊。
   static const int captureWidth = 1280;
   static const int captureHeight = 720;
-  static const int captureWarmupFrames = 8;
+
+  /// 深度串流的解析度 (相機原始值,不對齊到彩色;PDF 2-2)。
+  static const int depthWidth = 848;
+  static const int depthHeight = 480;
+
+  /// 每次拍攝連續取幾幀深度,逐像素取非 0 值的中位數 (PDF U3):用餐紀錄與每日檢查 15,
+  /// 空秤校正 30。合併在 bridge 裡做,機台不做其他深度處理。
+  static const int mealDepthFrames = 15;
+  static const int calibrationDepthFrames = 30;
+
+  /// 秤盤平面和上次空秤校正比,超過就算「被移動過」(lib/services/hardware/plane_drift.dart)。
+  /// 5 mm:換秤盤、相機被撞都是公分等級,量測雜訊只有 0.1 mm。
+  static const double planeDriftMaxDepthMm = 5.0;
+
+  /// 12 px ≈ 工作距離 41 cm 下的 5 mm。
+  static const double planeDriftMaxShiftPx = 12.0;
+
+  /// 擷取前丟掉的暖機影格數 (自動曝光收斂;30 fps 下約半秒)。
+  static const int captureWarmupFrames = 15;
   static const Duration captureTimeout = Duration(seconds: 20);
+
+  /// 偵測相機 (`--probe`) 的逾時。
+  static const Duration cameraProbeTimeout = Duration(seconds: 10);
+
+  /// 拍照畫面的即時預覽:影格縮到這個寬度、每秒張數 (Raspberry Pi 也跑得動)。
+  static const int previewWidth = 640;
+  static const int previewFps = 10;
 
   // --- 拍照品質檢查 (純 CPU,ARCHITECTURE.md §5.1) ---
   /// 分析前先縮到此寬度,門檻皆以此尺度校正。
@@ -150,8 +192,6 @@ class AppConstants {
 
   /// 重新啟動前顯示「正在更新」提示的時間。
   static const Duration updateInstallNotice = Duration(seconds: 3);
-
-  static const int pairingCodeLength = 6;
 
   /// Figma 設計稿的畫布大小 (機台觸控螢幕 1024x600)。
   static const double designWidth = 1024;

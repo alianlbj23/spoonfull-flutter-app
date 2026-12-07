@@ -16,6 +16,7 @@
 | `GET api/machine/beds/` | 床位與住民 |
 | `GET api/machine/meals/` | 當天菜色與時段 |
 | `POST api/machine/records/` | 上傳照片 + 重量 + 欄位 |
+| `POST api/machine/calibrations/` | RealSense 機台的空秤校正與每日檢查 (後來新增;細節見第 3 節最後一點) |
 
 目前的問題:**機台拿不到配對碼,配對不會成功,後面的流程都卡住**。測試期間需要一個不用網頁產碼就能配對的方式。
 
@@ -58,11 +59,12 @@
 - `rooms/`、`beds/`、`meals/` 帶 `place_id` 查詢參數;`rooms/`、`beds/` 另可帶 `last_updated`(可忽略,一律回全量最簡單也正確)。`data.timestamp` 用 server 當前 Unix 秒。
 - `beds/` 的 `bed_id = "{room}-{bed}"`,`patient_id = LTCPatient.id`(字串),空床 `patient_id` 給 `null`。`room_id` 要對得上 `rooms/` 的 `room_id`。
 - `meals/` 回**當天**的菜色與 `time_slots`(`time_slot_id`、`start_time`/`end_time` 為 `HH:MM`),`meal_type` 只能是 `breakfast` / `lunch` / `dinner` / `snack`。
-- `records/` 為 multipart,欄位:`image`、`bed_id`、`patient_id`、`meal_id`、`meal_time_slot`、`before_after`(`before`/`after`)、`capture_time`(Unix 秒 → 存 `captured_at`)、`device_id`、**`client_record_id`**(去重鍵,`FoodIntake.client_record_id` unique)、**`weight_g`**(選填,公克,存既有 `FoodIntake.weight_g`)、`edge_result`(選填 JSON 字串,只存不處理)。
+- `records/` 為 multipart,欄位:`image`、`bed_id`、`patient_id`、`meal_id`、`meal_time_slot`、`before_after`(`before`/`after`)、`capture_time`(Unix 秒 → 存 `captured_at`)、`device_id`、**`client_record_id`**(去重鍵,`FoodIntake.client_record_id` unique)、**`weight_g`**(選填,公克,存既有 `FoodIntake.weight_g`)、`edge_result`(JSON 字串:`weight_source` = `scale` / `manual` / `dummy` / `none`、`depth_attached`、`quality_check`、`note_tags`、`note`;整包存起來,`weight_source` 另存一欄)。RealSense 機台另外帶 **`depth`**(檔案:848x480 16-bit 單通道 PNG,相機原始值,未對齊)與 **`capture_meta`**(JSON 字串,schema 1.0:內參、外參、`depth_scale_m`、相機序號…),兩者原樣保存,不轉檔不縮放;沒帶或檢查不通過時照片照收,不要回錯誤。格式見機台 repo `docs/API.md` §4.6。
   - 同一 `client_record_id` 再送一次 → 回原本的 `record_id`,HTTP 200,不新增。
   - 回應:`{ "record_id": "...", "ai_status": "pending", "ai_result": null }`。機台不等 AI。
   - 床位不存在、`patient_id` 與床位不符、圖片格式錯 → **422**,不重試。菜色沒排給這位住民 → **照收**,標 `assignment_mismatch=True`。
   - 只有暫時性問題(DB 忙、磁碟滿)才回 5xx,否則機台會無限重送。
+- `calibrations/`(RealSense 機台的空秤校正與每日檢查,機台 repo `docs/API.md` §4.8)為 multipart,欄位:`kind`(`calibration` / `daily_check`)、`image`、`depth`、`capture_meta`、`device_id`、`capture_time`、`client_record_id`(去重鍵)。當場算完回 `{ "calibration_id": "...", "status": "ok" | "failed", "reason": "...", "stats": {...} }`;判定不合格也回 200(用 `status` 表示)。計算步驟見《RealSense 便當攝食量測實驗流程》S2。
 
 ### 4. 驗證方式
 
@@ -70,9 +72,19 @@
 
 ```bash
 cd spoonfull-flutter-app
-python tools/send_test_records.py --server http://<server>:<port> --place demo --code 123456 --repeat-last
+python tools/send_test_records.py --server http://<server>:<port> --place demo --repeat-last
 ```
+
+腳本會印出配對碼,到管理後台核准後繼續 (已有 token 可加 `--token`)。RealSense 格式另外驗證 (先用 `python3 deploy/realsense_bridge.py --mock --once color.png depth.png meta.json --frames 15` 產生一組檔案;空秤校正用 `--frames 30`):
+
+```bash
+python tools/send_test_records.py --server http://<server>:<port> --image color.png --depth depth.png --meta meta.json --weight-source dummy
+python tools/send_test_records.py --server http://<server>:<port> --calibration calibration --image color.png --depth depth.png --meta meta.json
+python tools/send_test_records.py --server http://<server>:<port> --calibration daily_check --image color.png --depth depth.png --meta meta.json
+```
+
+加 `--dry-run` 不連線,只印出會送的 multipart 欄位名稱與大小。
 
 預期輸出:配對成功 → 列出床位/菜/時段 → 每張照片 `record_id=...` `ai_status=pending` → 最後重送一筆回**同一個** `record_id`。
 
-跑完請確認 `FoodIntake` 有 `client_record_id`、`weight_g`、`captured_at`、`edge_result`,`Device.last_seen_at` 有更新。
+跑完請確認 `FoodIntake` 有 `client_record_id`、`weight_g`、`captured_at`、`edge_result`,`Device.last_seen_at` 有更新;帶深度的那筆有 `depth` 檔 (848x480、16-bit) 與 `capture_meta`。

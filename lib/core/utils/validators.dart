@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 import '../../config/app_constants.dart';
 import '../../data/models/bed_data.dart';
 import '../../data/models/meal_data.dart';
+import '../../l10n/l10n.dart';
 import '../errors/app_exception.dart';
 
 /// 輸入驗證 (規格 8.4)。
@@ -15,13 +16,13 @@ class Validators {
   static AppException _invalid(String message, [String? code]) =>
       AppException(AppErrorType.localValidation, message, code: code);
 
-  static void pairingCode(String code) {
-    final re = RegExp('^\\d{${AppConstants.pairingCodeLength}}\$');
-    if (!re.hasMatch(code)) {
-      throw _invalid(
-        '配對碼需為 ${AppConstants.pairingCodeLength} 位數字',
-        'INVALID_PAIRING_CODE',
-      );
+  /// `pair/start/` 的 `hardware_id`:1–128 個 `A-Za-z0-9._:-` 字元
+  /// (App 產生的 UUID v4 一定符合;這裡擋的是被改壞的偏好設定)。
+  static final _hardwareId = RegExp(r'^[A-Za-z0-9._:-]{1,128}$');
+
+  static void hardwareId(String id) {
+    if (!_hardwareId.hasMatch(id)) {
+      throw _invalid(tr('機台識別碼格式錯誤,請聯絡管理員'), 'INVALID_HARDWARE_ID');
     }
   }
 
@@ -30,19 +31,19 @@ class Validators {
     required BedData bed,
     required List<BedData> roomBeds,
   }) {
-    if (bed.bedId.isEmpty) throw _invalid('床位ID無效', 'INVALID_BED_ID');
+    if (bed.bedId.isEmpty) throw _invalid(tr('床位ID無效'), 'INVALID_BED_ID');
     if (!roomBeds.any((b) => b.bedId == bed.bedId)) {
-      throw _invalid('床位不在此病房中', 'INVALID_BED_ID');
+      throw _invalid(tr('床位不在此病房中'), 'INVALID_BED_ID');
     }
     final current = roomBeds.firstWhere((b) => b.bedId == bed.bedId);
     if (!bed.hasPatient || current.patientId != bed.patientId) {
-      throw _invalid('病患ID與床位不一致', 'INVALID_PATIENT_ID');
+      throw _invalid(tr('病患ID與床位不一致'), 'INVALID_PATIENT_ID');
     }
   }
 
   static void meal(String mealId, List<MealData> meals) {
     if (mealId.isEmpty || !meals.any((m) => m.mealId == mealId)) {
-      throw _invalid('請選擇有效的膳食');
+      throw _invalid(tr('請選擇有效的膳食'));
     }
   }
 
@@ -50,7 +51,10 @@ class Validators {
   static void weight(double? grams) {
     if (grams == null) return;
     if (!grams.isFinite || grams < 0 || grams > 20000) {
-      throw _invalid('重量 ${grams.toStringAsFixed(0)} g 不合理,請重新秤重', 'INVALID_WEIGHT');
+      throw _invalid(
+        tr('重量 {g} g 不合理,請重新秤重', {'g': grams.toStringAsFixed(0)}),
+        'INVALID_WEIGHT',
+      );
     }
   }
 
@@ -75,15 +79,15 @@ class Validators {
   /// 驗證格式 (JPG/PNG)、大小 (<5MB)、尺寸 (480x320 ~ 4000x3000)。
   static Future<String> image(String path) async {
     final file = File(path);
-    if (!await file.exists()) throw _invalid('找不到照片檔案');
+    if (!await file.exists()) throw _invalid(tr('找不到照片檔案'));
     final length = await file.length();
     if (length > AppConstants.maxImageBytes) {
-      throw _invalid('圖片超過 5MB 限制,請重新拍攝', 'IMAGE_TOO_LARGE');
+      throw _invalid(tr('圖片超過 5MB 限制,請重新拍攝'), 'IMAGE_TOO_LARGE');
     }
     final bytes = await file.readAsBytes();
     final mime = detectMime(bytes);
     if (mime == null) {
-      throw _invalid('僅支援 JPG / PNG 圖片', 'INVALID_IMAGE_FORMAT');
+      throw _invalid(tr('僅支援 JPG / PNG 圖片'), 'INVALID_IMAGE_FORMAT');
     }
     final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
     final descriptor = await ui.ImageDescriptor.encoded(buffer);
@@ -102,7 +106,10 @@ class Validators {
         long > AppConstants.maxImageLongSide ||
         short > AppConstants.maxImageShortSide) {
       throw _invalid(
-        '圖片尺寸 ${width}x$height 不在允許範圍 (480x320 ~ 4000x3000)',
+        tr('圖片尺寸 {w}x{h} 不在允許範圍 (480x320 ~ 4000x3000)', {
+          'w': width,
+          'h': height,
+        }),
         'INVALID_IMAGE_FORMAT',
       );
     }

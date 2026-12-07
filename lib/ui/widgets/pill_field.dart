@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
@@ -17,6 +18,8 @@ class PillField extends StatelessWidget {
     this.height = 57,
     this.fontSize = 36,
     this.keyboardType,
+    this.inputFormatters,
+    this.onChanged,
     this.hint,
     this.fieldKey,
   });
@@ -29,16 +32,20 @@ class PillField extends StatelessWidget {
   final double height;
   final double fontSize;
   final TextInputType? keyboardType;
+
+  /// 只在可直接輸入 ([controller] 不為 null) 時有用。
+  final List<TextInputFormatter>? inputFormatters;
+  final ValueChanged<String>? onChanged;
   final String? hint;
   final Key? fieldKey;
 
   @override
   Widget build(BuildContext context) {
     final color = error ? AppColors.error : AppColors.navy;
-    final style = AppText.size(fontSize, color: color).copyWith(
-      letterSpacing: 1.5,
-      height: 1.1,
-    );
+    final style = AppText.size(
+      fontSize,
+      color: color,
+    ).copyWith(letterSpacing: 1.5, height: 1.1);
     final shape = BoxDecoration(
       color: Colors.white,
       borderRadius: BorderRadius.circular(height / 2),
@@ -50,6 +57,8 @@ class PillField extends StatelessWidget {
             key: fieldKey,
             controller: controller,
             keyboardType: keyboardType,
+            inputFormatters: inputFormatters,
+            onChanged: onChanged,
             textAlign: TextAlign.center,
             style: style,
             cursorColor: color,

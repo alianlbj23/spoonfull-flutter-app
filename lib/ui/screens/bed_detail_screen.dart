@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_colors.dart';
@@ -10,6 +9,8 @@ import '../../data/models/bed_data.dart';
 import '../../data/models/local_meal_record.dart';
 import '../../data/models/meal_data.dart';
 import '../../data/models/room_data.dart';
+import '../../l10n/date_format.dart';
+import '../../l10n/l10n.dart';
 import '../../state/record_state.dart';
 import '../widgets/buttons.dart';
 import '../widgets/icons.dart';
@@ -70,8 +71,9 @@ class _BedDetailScreenState extends State<BedDetailScreen> {
 
   Future<void> _openRecord(LocalMealRecord? record, String title) async {
     if (record == null) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('$title 尚無攝影紀錄')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(tr('{title} 尚無攝影紀錄', {'title': title}))),
+      );
       return;
     }
     await showDialog<void>(
@@ -92,7 +94,7 @@ class _BedDetailScreenState extends State<BedDetailScreen> {
     }
     _lastVersion = version;
     final today = DateUtils.dateOnly(DateTime.now());
-    final dateLabel = DateFormat('MM/dd').format(_day);
+    final dateLabel = formatAppMonthDay(_day);
     final headerStyle = AppText.size(
       44,
       color: AppColors.ticketText,
@@ -120,7 +122,7 @@ class _BedDetailScreenState extends State<BedDetailScreen> {
               alignment: Alignment.centerLeft,
               fit: BoxFit.scaleDown,
               child: Text(
-                '房號${widget.room.roomName}-${widget.bed.bedName}\n'
+                '${tr('房號{room}-{bed}', {'room': widget.room.roomName, 'bed': widget.bed.bedName})}\n'
                 '${widget.bed.patientName ?? '—'}',
                 style: headerStyle,
               ),
@@ -176,7 +178,7 @@ class _BedDetailScreenState extends State<BedDetailScreen> {
             child: slots.isEmpty
                 ? Center(
                     child: Text(
-                      '尚無用餐時段資料',
+                      tr('尚無用餐時段資料'),
                       style: AppText.size(28, color: AppColors.ticketText),
                     ),
                   )
@@ -191,8 +193,10 @@ class _BedDetailScreenState extends State<BedDetailScreen> {
                           ? MealPhase.before
                           : MealPhase.after;
                       final record = _find(slot, phase);
-                      final title =
-                          '${slot.inferredMealType.label}${phase.label.substring(1)}';
+                      final meal = slot.inferredMealType.label;
+                      final title = phase == MealPhase.before
+                          ? tr('{meal}前', {'meal': meal})
+                          : tr('{meal}後', {'meal': meal});
                       return MealTicket(
                         key: Key('ticket-${slot.timeSlotId}-${phase.name}'),
                         dateLabel: dateLabel,

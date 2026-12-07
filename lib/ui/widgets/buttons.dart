@@ -2,13 +2,17 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
+import '../../l10n/l10n.dart';
 import 'icons.dart';
 
 enum TileColor { blue, orange }
 
 extension TileColorX on TileColor {
   List<Color> get gradient => switch (this) {
-    TileColor.blue => const [AppColors.blueButtonTop, AppColors.blueButtonBottom],
+    TileColor.blue => const [
+      AppColors.blueButtonTop,
+      AppColors.blueButtonBottom,
+    ],
     TileColor.orange => const [
       AppColors.orangeButtonTop,
       AppColors.orangeButtonBottom,
@@ -202,7 +206,7 @@ class BackTile extends StatelessWidget {
     final radius = BorderRadius.circular(12);
     return Semantics(
       button: true,
-      label: '返回',
+      label: tr('返回'),
       child: SizedBox(
         width: width,
         height: height,

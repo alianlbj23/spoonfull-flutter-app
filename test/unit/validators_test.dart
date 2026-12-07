@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:spoonfull_flutter_app/config/app_config.dart';
 import 'package:spoonfull_flutter_app/core/errors/app_exception.dart';
 import 'package:spoonfull_flutter_app/core/utils/server_address.dart';
 import 'package:spoonfull_flutter_app/core/utils/validators.dart';
@@ -28,11 +29,17 @@ BedData _bed(String id, String? patient) => BedData(
 );
 
 void main() {
-  test('pairing code must be 6 digits', () {
-    expect(() => Validators.pairingCode('123456'), returnsNormally);
-    expect(() => Validators.pairingCode('12345'), _throwsValidation);
-    expect(() => Validators.pairingCode('1567960410'), _throwsValidation);
-    expect(() => Validators.pairingCode('12a456'), _throwsValidation);
+  test('hardware id is 1–128 chars of A-Za-z0-9._:-', () {
+    expect(
+      () => Validators.hardwareId('3f1c2a9e-8b7d-4e21-9c55-0a1b2c3d4e5f'),
+      returnsNormally,
+    );
+    expect(() => Validators.hardwareId('pi.local:01'), returnsNormally);
+    expect(() => Validators.hardwareId('a' * 128), returnsNormally);
+    expect(() => Validators.hardwareId(''), _throwsValidation);
+    expect(() => Validators.hardwareId('a' * 129), _throwsValidation);
+    expect(() => Validators.hardwareId('bad id'), _throwsValidation);
+    expect(() => Validators.hardwareId('機台'), _throwsValidation);
   });
 
   test('image dimensions 480x320 ~ 4000x3000 in either orientation', () {
@@ -159,6 +166,29 @@ void main() {
       expect(url('foodintakesystem.com'), 'https://foodintakesystem.com/');
       expect(url('8.8.8.8'), 'https://8.8.8.8/');
       expect(url('172.32.0.1'), 'https://172.32.0.1/', reason: '不在 172.16/12');
+      expect(
+        url('100.110.50.9:8000'),
+        'http://100.110.50.9:8000/',
+        reason: 'Tailscale / CGNAT 100.64/10',
+      );
+      expect(
+        url('100.63.255.255'),
+        'https://100.63.255.255/',
+        reason: '不在 100.64/10',
+      );
+      expect(
+        url('100.128.0.1'),
+        'https://100.128.0.1/',
+        reason: '不在 100.64/10',
+      );
+    });
+
+    test('tailscale (100.64/10) hosts accept http', () {
+      expect(ServerAddress.resolve('http://100.110.50.9:8000').isValid, isTrue);
+      expect(ServerAddress.resolve('http://100.64.0.1').isValid, isTrue);
+      expect(ServerAddress.resolve('http://100.127.255.254').isValid, isTrue);
+      expect(ServerAddress.resolve('http://100.63.255.255').isValid, isFalse);
+      expect(ServerAddress.resolve('http://100.128.0.1').isValid, isFalse);
     });
 
     test('port field is used only when the URL has none', () {
@@ -192,6 +222,9 @@ void main() {
       for (final h in [
         '10.1.2.3',
         '192.168.0.1',
+        '100.64.0.0',
+        '100.110.50.9',
+        '100.127.255.255',
         '127.0.0.1',
         '::1',
         'fd00::1',
@@ -202,7 +235,13 @@ void main() {
       ]) {
         expect(ServerAddress.isPrivateHost(h), isTrue, reason: h);
       }
-      for (final h in ['1.1.1.1', 'foodintakesystem.com', '2001:db8::1']) {
+      for (final h in [
+        '1.1.1.1',
+        '100.63.255.255',
+        '100.128.0.0',
+        'foodintakesystem.com',
+        '2001:db8::1',
+      ]) {
         expect(ServerAddress.isPrivateHost(h), isFalse, reason: h);
       }
     });
@@ -255,6 +294,46 @@ void main() {
         'server.port': '8080',
       });
       expect(p2.readServerSettings().baseUrl, 'http://192.168.0.10:8080/');
+    });
+
+    test('fresh install defaults to the public server', () async {
+      final p = await prefs({});
+      final s = p.readServerSettings();
+      expect(AppConfig.defaultServerHost, 'https://foodintakesystem.com');
+      expect(s.host, AppConfig.defaultServerHost);
+      expect(s.baseUrl, 'https://foodintakesystem.com/');
+      expect(AppConfig.defaultPlaceId, 'demo');
+      expect(s.placeId, AppConfig.defaultPlaceId);
+      expect(s.isComplete, isTrue, reason: '位址與場域都有預設,開機就能配對');
+      // 預設值不寫進偏好,再讀一次仍是預設。
+      expect(p.readServerSettings().host, AppConfig.defaultServerHost);
+      expect(p.readServerSettings().placeId, AppConfig.defaultPlaceId);
+    });
+
+    test('a saved empty place is not replaced by the default', () async {
+      final p = await prefs({'device_config.location': ''});
+      expect(p.readServerSettings().placeId, '');
+      expect(p.readServerSettings().isComplete, isFalse);
+    });
+
+    test('a saved address replaces the default', () async {
+      final p = await prefs({});
+      await p.writeServerSettings(
+        const ServerSettings(host: '192.168.1.10', port: '8000', placeId: 'A'),
+      );
+      expect(p.readServerSettings().baseUrl, 'http://192.168.1.10:8000/');
+    });
+
+    test('fresh install without a place still checks the default server', () {
+      // checkServer 只看位址;場域留空時歡迎畫面的伺服器燈號仍有意義。
+      const s = ServerSettings(host: 'https://foodintakesystem.com');
+      expect(s.baseUrl, isNotNull);
+      expect(s.isComplete, isFalse);
+    });
+
+    test('a saved empty address is not replaced by the default', () async {
+      final p = await prefs({'server.host': '', 'server.config_version': 2});
+      expect(p.readServerSettings().host, '');
     });
 
     test('new-format settings are not rewritten', () async {

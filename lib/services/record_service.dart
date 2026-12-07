@@ -14,10 +14,14 @@ import '../data/models/bed_data.dart';
 import '../data/models/image_quality.dart';
 import '../data/models/local_meal_record.dart';
 import '../data/models/meal_data.dart';
+import '../data/models/missing_after_mark.dart';
 import '../data/models/offline_queue_item.dart';
 import '../data/models/weight_reading.dart';
+import '../l10n/l10n.dart';
 import 'connectivity_service.dart';
 import 'error_handling_service.dart';
+import 'hardware/camera_service.dart';
+import 'hardware/capture_meta.dart';
 import 'hardware/hardware_service.dart';
 import 'local_storage_service.dart';
 import 'offline_queue_service.dart';
@@ -50,39 +54,76 @@ class RecordService {
   final HardwareService _hardware;
 
   /// 拍照 (擷取 → 壓縮 → 品質檢查) 並同時讀秤。使用者取消時回傳 null。
+  /// [via] 為拍照畫面已開著的預覽串流時,從它拍。
   Future<CaptureResult?> capture({
     CaptureMethod method = CaptureMethod.camera,
-  }) => _hardware.capture(method: method);
+    CaptureSource? via,
+  }) => _hardware.capture(method: method, via: via);
+
+  /// 相機能即時預覽 (拍照畫面)。
+  bool get previewSupported => _hardware.previewSupported;
+
+  /// 開預覽串流 (用完要 [CameraPreview.close])。
+  CameraPreview openPreview() => _hardware.openPreview();
 
   /// 重新秤重 (不重拍)。
   Future<WeightReading?> readWeight() => _hardware.readWeight();
 
+  /// 秤讀數的來源:真的秤 → `scale`;模擬秤 → `dummy`。
+  WeightSource get scaleWeightSource => _hardware.scaleWeightSource;
+
+  /// 刪掉沒要用的照片 (取消、重拍) 連同它的深度圖與 meta。
   Future<void> discardImage(String path) async {
     try {
       await File(path).delete();
     } catch (_) {}
+    await HardwareService.discardDepthFor(path);
   }
 
   /// 建立紀錄並嘗試上傳。在線 → 立即上傳;離線或暫時性錯誤 → 加入離線佇列。
   Future<UploadOutcome> createAndUpload({
     required BedData bed,
     required List<BedData> roomBeds,
-    required MealData meal,
+    required MealData? meal,
     required List<MealData> meals,
     required TimeSlot timeSlot,
     required MealPhase phase,
     required String imagePath,
     required String deviceId,
+    String? depthPath,
+    String? depthMetaPath,
     DateTime? captureTime,
     double? weightG,
     WeightSource weightSource = WeightSource.none,
+    WeightReading? weightReading,
     ImageQualityReport? quality,
+    List<String> noteTags = const [],
+    String? note,
   }) async {
     // 1. 本機驗證 — 失敗直接丟出,不加入佇列
     await Validators.image(imagePath);
+    // 這張照片拍的時候有深度,深度圖或 capture_meta 卻不能用了:不送沒有深度的照片,請重拍。
+    if (depthPath != null && !await _depthUsable(depthPath, depthMetaPath)) {
+      Log.e('depth unusable, upload refused', depthPath);
+      throw AppException(
+        AppErrorType.localValidation,
+        tr('這張照片的深度資料遺失,請重拍'),
+        code: 'DEPTH_MISSING',
+      );
+    }
     Validators.bedAndPatient(bed: bed, roomBeds: roomBeds);
-    Validators.meal(meal.mealId, meals);
+    if (meal != null) Validators.meal(meal.mealId, meals);
     Validators.weight(weightG);
+    // capture_meta.scale 跟著最後採用的重量走:確認頁可能重新秤重或改成手動輸入。
+    if (depthMetaPath != null) {
+      await HardwareService.rewriteScaleInfo(
+        depthMetaPath,
+        CaptureMeta.scaleInfo(
+          weightG == null ? null : weightReading,
+          weightSource,
+        ),
+      );
+    }
 
     // 2. 記錄到本機 (sync_status = pending);localId 同時是 server 的去重鍵
     final now = nowUnix();
@@ -90,14 +131,18 @@ class RecordService {
       localId: const Uuid().v4(),
       bedId: bed.bedId,
       patientId: bed.patientId!,
-      mealId: meal.mealId,
+      mealId: meal?.mealId ?? '',
       mealTimeSlot: timeSlot.timeSlotId,
       beforeAfter: phase,
       imagePath: imagePath,
+      depthPath: depthPath,
+      depthMetaPath: depthMetaPath,
       captureTime: captureTime == null ? now : toUnix(captureTime),
       weightG: weightG,
       weightSource: weightG == null ? WeightSource.none : weightSource,
       quality: quality,
+      noteTags: List.unmodifiable(noteTags),
+      note: note == null || note.trim().isEmpty ? null : note.trim(),
       createdAt: now,
       updatedAt: now,
     );
@@ -114,7 +159,7 @@ class RecordService {
       return UploadOutcome(
         record,
         UploadOutcomeStatus.queued,
-        '離線狀態,資料將在連線恢復時同步',
+        tr('離線狀態,資料將在連線恢復時同步'),
       );
     }
 
@@ -133,7 +178,7 @@ class RecordService {
       return UploadOutcome(
         record,
         UploadOutcomeStatus.queued,
-        '餐前照片尚未上傳,餐後照片將在其後自動上傳',
+        tr('餐前照片尚未上傳,餐後照片將在其後自動上傳'),
       );
     }
 
@@ -161,7 +206,7 @@ class RecordService {
         return UploadOutcome(
           record,
           UploadOutcomeStatus.queued,
-          '上傳失敗,將在連線恢復時上傳',
+          tr('上傳失敗,將在連線恢復時上傳'),
         );
       }
       record = await markFailed(record, e);
@@ -174,7 +219,16 @@ class RecordService {
     // server 已收下。之後的本機寫入若失敗,佇列項目仍在,下次啟動會補做。
     record = await applyResult(record, result);
     await _queue.markCompleted(item);
-    return UploadOutcome(record, UploadOutcomeStatus.synced, '上傳成功');
+    return UploadOutcome(record, UploadOutcomeStatus.synced, tr('上傳成功'));
+  }
+
+  static Future<bool> _depthUsable(String depthPath, String? metaPath) async {
+    if (metaPath == null || !await File(depthPath).exists()) return false;
+    try {
+      return CaptureMeta.isUploadable(await File(metaPath).readAsString());
+    } on FileSystemException {
+      return false;
+    }
   }
 
   MealRecordUpload uploadFor(LocalMealRecord r, String deviceId) =>
@@ -182,19 +236,25 @@ class RecordService {
         imagePath: r.imagePath,
         bedId: r.bedId,
         patientId: r.patientId,
-        mealId: r.mealId,
+        mealId: r.mealId.isEmpty ? null : r.mealId,
         mealTimeSlot: r.mealTimeSlot,
         beforeAfter: r.beforeAfter.name,
         captureTime: r.captureTime,
         deviceId: deviceId,
         clientRecordId: r.localId,
         weightG: r.weightG,
-        edgeResult: r.quality == null
-            ? null
-            : {
-                'quality_check': r.quality!.toJson(),
-                'weight_source': r.weightSource.name,
-              },
+        depthPath: r.depthPath,
+        depthMetaPath: r.depthMetaPath,
+        edgeResult: {
+          if (r.quality != null) 'quality_check': r.quality!.toJson(),
+          // scale = 秤的真實讀數、manual = 人工輸入、dummy = 秤到貨前的假值、none = 沒有重量。
+          'weight_source': r.weightSource.name,
+          // 有深度時 multipart 多帶 depth (檔案) 與 capture_meta (JSON 文字)。
+          'depth_attached': r.depthPath != null,
+          // 照服員備註 (實驗流程 6-4.7);沒有就不帶這兩個鍵。
+          if (r.noteTags.isNotEmpty) 'note_tags': r.noteTags,
+          if (r.note != null && r.note!.isNotEmpty) 'note': r.note,
+        },
       );
 
   /// 上傳成功:保存 server 回傳的 record_id 與 AI 結果。
@@ -249,6 +309,58 @@ class RecordService {
     );
   }
 
+  /// 某床位某日的「缺餐後」標記。
+  Future<List<MissingAfterMark>> missingAfterMarksForBed(
+    String bedId,
+    DateTime day,
+  ) => _storage.getMissingAfterMarks(bedId, MissingAfterMark.dateOf(day));
+
+  /// 把 [before] (一筆餐前紀錄) 那一餐標記成「缺餐後」:來不及拍餐後,這一餐不納入
+  /// 分析,也不補估計值。只有已經有餐前、還沒有餐後的一餐可以標記。
+  Future<MissingAfterMark> markMissingAfter(LocalMealRecord before) async {
+    final day = fromUnix(before.captureTime);
+    bool sameMeal(LocalMealRecord r) =>
+        r.patientId == before.patientId &&
+        LocalMealRecord.mealIdsMatch(r.mealId, before.mealId) &&
+        r.mealTimeSlot == before.mealTimeSlot;
+    final meal = (await recordsForBed(before.bedId, day)).where(sameMeal);
+    if (before.beforeAfter != MealPhase.before ||
+        !meal.any((r) => r.beforeAfter == MealPhase.before)) {
+      throw AppException(
+        AppErrorType.localValidation,
+        tr('這一餐還沒有餐前紀錄,不能標記缺餐後'),
+      );
+    }
+    if (meal.any((r) => r.beforeAfter == MealPhase.after)) {
+      throw AppException(AppErrorType.localValidation, tr('這一餐已經拍過餐後,不能標記缺餐後'));
+    }
+    final mark = MissingAfterMark(
+      bedId: before.bedId,
+      patientId: before.patientId,
+      mealId: before.mealId,
+      mealTimeSlot: before.mealTimeSlot,
+      localDate: MissingAfterMark.dateOf(day),
+      createdAt: nowUnix(),
+    );
+    await _storage.saveMissingAfterMark(mark);
+    // TODO(server): 缺餐後目前只存在本機 — server 還沒有對應的端點或欄位。
+    // 合約定下來後,從這裡把 mark 送出去 (取消標記在 unmarkMissingAfter)。
+    Log.i(
+      'missing-after marked: ${mark.patientId} ${mark.mealTimeSlot} '
+      '${mark.localDate}',
+    );
+    return mark;
+  }
+
+  /// 取消「缺餐後」標記 (之後可以再拍餐後)。
+  Future<void> unmarkMissingAfter(MissingAfterMark mark) async {
+    await _storage.deleteMissingAfterMark(mark);
+    Log.i(
+      'missing-after unmarked: ${mark.patientId} ${mark.mealTimeSlot} '
+      '${mark.localDate}',
+    );
+  }
+
   /// 使用者手動重試失敗紀錄:重新放回佇列 (必要時重建佇列項目)。
   Future<void> retry(LocalMealRecord record, String deviceId) async {
     final reset = await _queue.retry(record.localId);
@@ -300,6 +412,7 @@ class RecordService {
   /// 清掉過期的本機資料,避免照片把機台的儲存空間寫滿:
   /// 已上傳超過 [AppConstants.syncedImageRetention] 的照片檔、
   /// 已上傳超過 [AppConstants.syncedRecordRetention] 的紀錄,
+  /// 同樣久以前的「缺餐後」標記,
   /// 以及照片資料夾裡沒有紀錄指向的舊檔。還沒上傳的紀錄與照片不會動。
   /// 回傳刪除的檔案數。
   Future<int> purgeExpired({DateTime? now}) async {
@@ -324,8 +437,13 @@ class RecordService {
     );
     for (final r in expired) {
       await remove(File(r.imagePath));
+      for (final path in [r.depthPath, r.depthMetaPath]) {
+        if (path != null) await remove(File(path));
+      }
       if (r.updatedAt < recordCutoff) await _storage.deleteRecord(r.localId);
     }
+    // 缺餐後標記跟紀錄留一樣久。
+    await _storage.deleteMissingAfterMarksBefore(recordCutoff);
 
     final dir = await _hardware.imagesDirectory();
     final referenced = {

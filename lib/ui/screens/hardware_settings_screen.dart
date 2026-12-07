@@ -6,13 +6,21 @@ import 'package:provider/provider.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
+import '../../data/models/api_models.dart';
 import '../../data/models/hardware_config.dart';
+import '../../data/models/scale_calibration.dart';
+import '../../l10n/date_format.dart';
+import '../../l10n/l10n.dart';
+import '../../services/calibration_service.dart';
 import '../../services/hardware/hardware_service.dart';
 import '../../state/hardware_state.dart';
 import '../widgets/buttons.dart';
+import '../widgets/fit_translated_text.dart';
 import '../widgets/pill_field.dart';
+import 'calibration_check_screen.dart';
+import 'scale_calibration_screen.dart';
 
-/// 機台硬體設定 (ARCHITECTURE.md §5.1):相機來源、秤、品質檢查、空秤參考照。
+/// 機台硬體設定 (ARCHITECTURE.md §5.1):空秤校正與每日檢查、相機來源、秤、品質檢查、空秤參考照。
 class HardwareSettingsScreen extends StatefulWidget {
   const HardwareSettingsScreen({super.key});
 
@@ -30,8 +38,6 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
   late final TextEditingController _scaleBaud;
   late final TextEditingController _mockWeight;
   bool _saving = false;
-
-  static const _resolutions = [(640, 480), (1280, 720), (1920, 1080)];
 
   @override
   void initState() {
@@ -86,7 +92,9 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
       await state.save(_edited);
     } on Object catch (e) {
       messenger.showSnackBar(
-        SnackBar(content: Text('儲存失敗:${state.errorMessage(e)}')),
+        SnackBar(
+          content: Text(tr('儲存失敗:{error}', {'error': state.errorMessage(e)})),
+        ),
       );
       return;
     } finally {
@@ -94,7 +102,7 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
     }
     if (!mounted) return;
     setState(() => _config = state.config);
-    messenger.showSnackBar(const SnackBar(content: Text('硬體設定已儲存')));
+    messenger.showSnackBar(SnackBar(content: Text(tr('硬體設定已儲存'))));
     if (pop) unawaited(navigator.maybePop());
   }
 
@@ -120,6 +128,10 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
     await state.discardTest();
   });
 
+  Future<void> _probeCamera() => _applyThen(() async {
+    await context.read<HardwareState>().probeCamera();
+  });
+
   Future<void> _captureReference() => _applyThen(() async {
     final state = context.read<HardwareState>();
     await state.captureReference();
@@ -141,6 +153,55 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
       await state.startLiveWeight();
     }
   });
+
+  /// 改成序列埠時,若鮑率還是舊版預設 9600 (之前沒用過序列埠),
+  /// 帶入 ESP32 + HX711 韌體的 115200;使用者仍可改。
+  void _suggestFirmwareBaud(ScaleKind from, ScaleKind to) {
+    if (to != ScaleKind.serial || from == ScaleKind.serial) return;
+    if (_state.config.scale.kind == ScaleKind.serial) return;
+    if (_scaleBaud.text.trim() == '9600') {
+      _scaleBaud.text = '${ScaleSettings.defaultBaudRate}';
+    }
+  }
+
+  /// 開秤校正精靈 (§5.3);先套用畫面上的秤設定,並停掉即時讀數 (序列埠只能一個讀者)。
+  Future<void> _openScaleCalibration() => _applyThen(() async {
+    final state = context.read<HardwareState>();
+    await state.stopLiveWeight();
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<ScaleCalibration>(
+        builder: (_) => const ScaleCalibrationScreen(),
+      ),
+    );
+    if (mounted) setState(() => _config = state.config);
+  });
+
+  /// 開空秤校正 / 每日檢查 (PDF 3-4);先套用畫面上的設定並停掉即時讀數
+  /// (流程裡會歸零,序列埠只能一個讀者)。回來後重讀設定:歸零會改秤的 offset。
+  Future<void> _openCalibrationCheck(CalibrationKind kind) =>
+      _applyThen(() async {
+        final state = context.read<HardwareState>();
+        await state.stopLiveWeight();
+        if (!mounted) return;
+        await CalibrationCheckScreen.open(context, kind);
+        if (mounted) setState(() => _config = state.config);
+      });
+
+  /// 歸零 (§5.2):只改 offset;即時讀數開著的話歸零後再開回來。
+  Future<void> _tareScale() async {
+    final state = context.read<HardwareState>();
+    final messenger = ScaffoldMessenger.of(context);
+    final wasLive = state.liveWeightRunning;
+    await _applyThen(() async {
+      await state.tareScale();
+      if (!mounted) return;
+      setState(() => _config = state.config);
+      if (state.error != null) return;
+      messenger.showSnackBar(SnackBar(content: Text(tr('秤已歸零'))));
+      if (wasLive) await state.startLiveWeight();
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -165,13 +226,15 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
           ),
           Positioned(
             left: 130,
+            right: 194,
             top: 30,
-            child: Text(
-              '硬體設定',
-              style: AppText.size(
-                40,
-                color: AppColors.navy,
-              ).copyWith(letterSpacing: 4),
+            child: fitTranslatedText(
+              Text(
+                tr('硬體設定'),
+                style: AppText.size(40, color: AppColors.navy).copyWith(
+                  letterSpacing: L10n.current == AppLanguage.zhTW ? 4 : 0,
+                ),
+              ),
             ),
           ),
           Positioned(
@@ -179,7 +242,7 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
             top: 28,
             child: PrimaryButton(
               key: const Key('save-hardware'),
-              label: '儲存',
+              label: tr('儲存'),
               width: 150,
               height: 60,
               fontSize: 28,
@@ -203,16 +266,61 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
                       style: AppText.size(22, color: AppColors.error),
                     ),
                   ),
+                // ---------------- 空秤校正與每日檢查 ----------------
+                if (state.calibrationApplicable) ...[
+                  _Section(
+                    key: const Key('world-calibration-section'),
+                    title: tr('空秤校正與每日檢查'),
+                    subtitle: tr('拍空秤盤上傳,由伺服器當場判定;相機與秤通電暖機 15 分鐘後再做'),
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: _CalibrationEntry(
+                              buttonKey: const Key('open-calibration'),
+                              infoKey: const Key('last-calibration-info'),
+                              label: tr('空秤校正'),
+                              record: state.lastCalibration,
+                              never: tr('尚未做過。安裝完成、相機或秤被動過之後要做一次。'),
+                              onPressed: state.busy
+                                  ? null
+                                  : () => _openCalibrationCheck(
+                                      CalibrationKind.calibration,
+                                    ),
+                            ),
+                          ),
+                          const SizedBox(width: 20),
+                          Expanded(
+                            child: _CalibrationEntry(
+                              buttonKey: const Key('open-daily-check'),
+                              infoKey: const Key('last-daily-check-info'),
+                              label: tr('每日檢查'),
+                              record: state.lastDailyCheck,
+                              never: tr('尚未做過。每天開機後做一次。'),
+                              onPressed: state.busy
+                                  ? null
+                                  : () => _openCalibrationCheck(
+                                      CalibrationKind.dailyCheck,
+                                    ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                ],
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     // ---------------- 相機 ----------------
                     Expanded(
                       child: _Section(
-                        title: '相機',
+                        title: tr('相機'),
                         subtitle: state.cameraDescription,
                         children: [
-                          _Label('來源'),
+                          _Label(tr('來源')),
                           Wrap(
                             spacing: 6,
                             runSpacing: 6,
@@ -231,53 +339,53 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
                             ],
                           ),
                           const SizedBox(height: 10),
-                          _Label(
-                            cam.source == CameraSource.folder
-                                ? '圖片資料夾 (相對於執行目錄或絕對路徑)'
-                                : '裝置 (V4L2 路徑 / CSI sensor-id)',
-                          ),
-                          PillField(
-                            fieldKey: const Key('camera-device'),
-                            controller: _cameraDevice,
-                            width: 440,
-                            height: 46,
-                            fontSize: 22,
-                            hint: cam.source == CameraSource.folder
-                                ? 'test_images'
-                                : '/dev/video0',
-                          ),
-                          const SizedBox(height: 10),
-                          _Label('擷取解析度'),
-                          Wrap(
-                            spacing: 6,
-                            children: [
-                              for (final (w, h) in _resolutions)
-                                OptionChip(
-                                  label: '${w}x$h',
-                                  selected: cam.width == w && cam.height == h,
-                                  onTap: () => setState(
-                                    () => _config = _config.copyWith(
-                                      camera: cam.copyWith(width: w, height: h),
-                                    ),
+                          if (cam.source == CameraSource.realsense) ...[
+                            _Label(tr('相機序號 (只接一台時留空)')),
+                            Row(
+                              children: [
+                                Flexible(
+                                  child: PillField(
+                                    fieldKey: const Key('camera-device'),
+                                    controller: _cameraDevice,
+                                    width: 280,
+                                    height: 46,
+                                    fontSize: 22,
+                                    hint: tr('自動'),
                                   ),
                                 ),
-                              OptionChip(
-                                label: 'MJPEG',
-                                selected: cam.mjpeg,
-                                onTap: () => setState(
-                                  () => _config = _config.copyWith(
-                                    camera: cam.copyWith(mjpeg: !cam.mjpeg),
-                                  ),
+                                const SizedBox(width: 10),
+                                PrimaryButton(
+                                  key: const Key('probe-camera'),
+                                  label: tr('偵測相機'),
+                                  width: 150,
+                                  height: 46,
+                                  fontSize: 22,
+                                  background: AppColors.periwinkle,
+                                  loading: state.busy,
+                                  onPressed: _probeCamera,
                                 ),
-                              ),
-                            ],
-                          ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              state.cameraInfo?.summary ??
+                                  tr(
+                                    '拍照時同時擷取 RGB 與深度圖 (1280x720,對齊到彩色影像),兩者一起上傳。相機請接 USB 3 埠。',
+                                  ),
+                              key: const Key('camera-info'),
+                              style: AppText.size(18, color: Colors.black87),
+                            ),
+                          ] else
+                            Text(
+                              tr('從檔案選擇照片,沒有深度圖 (開發與測試用)。'),
+                              style: AppText.size(18, color: Colors.black87),
+                            ),
                           const SizedBox(height: 12),
                           Row(
                             children: [
                               PrimaryButton(
                                 key: const Key('test-capture'),
-                                label: '測試拍照',
+                                label: tr('測試拍照'),
                                 width: 170,
                                 height: 54,
                                 fontSize: 24,
@@ -285,16 +393,18 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
                                 onPressed: _testCapture,
                               ),
                               const SizedBox(width: 10),
-                              PrimaryButton(
-                                key: const Key('capture-reference'),
-                                label: '拍攝空秤參考照',
-                                width: 230,
-                                height: 54,
-                                fontSize: 24,
-                                background: AppColors.periwinkle,
-                                onPressed: state.busy
-                                    ? null
-                                    : _captureReference,
+                              Flexible(
+                                child: PrimaryButton(
+                                  key: const Key('capture-reference'),
+                                  label: tr('拍攝空秤參考照'),
+                                  width: 230,
+                                  height: 54,
+                                  fontSize: 24,
+                                  background: AppColors.periwinkle,
+                                  onPressed: state.busy
+                                      ? null
+                                      : _captureReference,
+                                ),
                               ),
                             ],
                           ),
@@ -318,9 +428,10 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
                               Expanded(
                                 child: Text(
                                   ref == null
-                                      ? '尚無參考照:以畫面中央的邊緣密度判斷餐盒是否在畫面。\n'
-                                            '建議在秤上不放任何東西時拍一張,判斷會更準。'
-                                      : '已設定空秤參考照,拍照時會與它比對。',
+                                      ? tr(
+                                          '尚無參考照:以畫面中央的邊緣密度判斷餐盒是否在畫面。\n建議在秤上不放任何東西時拍一張,判斷會更準。',
+                                        )
+                                      : tr('已設定空秤參考照,拍照時會與它比對。'),
                                   style: AppText.size(
                                     18,
                                     color: Colors.black87,
@@ -333,7 +444,7 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
                                   onPressed: state.busy
                                       ? null
                                       : _clearReference,
-                                  child: const Text('清除'),
+                                  child: Text(tr('清除')),
                                 ),
                             ],
                           ),
@@ -352,7 +463,7 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
                               ),
                               Expanded(
                                 child: Text(
-                                  '拍照品質檢查 (過暗 / 過亮 / 模糊 / 餐盒不在畫面時提示重拍)',
+                                  tr('拍照品質檢查 (過暗 / 過亮 / 模糊 / 餐盒不在畫面時提示重拍)'),
                                   style: AppText.size(
                                     20,
                                     color: AppColors.navy,
@@ -368,10 +479,10 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
                     // ---------------- 秤 ----------------
                     Expanded(
                       child: _Section(
-                        title: '秤',
+                        title: tr('秤'),
                         subtitle: state.scaleDescription,
                         children: [
-                          _Label('類型'),
+                          _Label(tr('類型')),
                           Wrap(
                             spacing: 6,
                             runSpacing: 6,
@@ -381,11 +492,12 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
                                   key: Key('scale-${k.name}'),
                                   label: k.label,
                                   selected: sc.kind == k,
-                                  onTap: () => setState(
-                                    () => _config = _config.copyWith(
+                                  onTap: () => setState(() {
+                                    _config = _config.copyWith(
                                       scale: sc.copyWith(kind: k),
-                                    ),
-                                  ),
+                                    );
+                                    _suggestFirmwareBaud(sc.kind, k);
+                                  }),
                                 ),
                             ],
                           ),
@@ -394,8 +506,8 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
                               sc.kind == ScaleKind.serial) ...[
                             _Label(
                               sc.kind == ScaleKind.hid
-                                  ? '裝置 (/dev/hidrawN)'
-                                  : '裝置 (/dev/ttyUSB0 或 /dev/ttyACM0)',
+                                  ? tr('裝置 (/dev/hidrawN)')
+                                  : tr('裝置 (/dev/ttyUSB0 或 /dev/ttyACM0)'),
                             ),
                             PillField(
                               fieldKey: const Key('scale-device'),
@@ -407,7 +519,7 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
                           ],
                           if (sc.kind == ScaleKind.serial) ...[
                             const SizedBox(height: 10),
-                            _Label('鮑率'),
+                            _Label(tr('鮑率')),
                             PillField(
                               fieldKey: const Key('scale-baud'),
                               controller: _scaleBaud,
@@ -418,15 +530,21 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
                             ),
                           ],
                           if (sc.kind == ScaleKind.tcp) ...[
-                            _Label('bridge 位址與埠 (deploy/hx711_bridge.py)'),
+                            _Label(
+                              tr(
+                                'bridge 位址與埠 (deploy/spoonfull.py 的 HX711 服務)',
+                              ),
+                            ),
                             Row(
                               children: [
-                                PillField(
-                                  fieldKey: const Key('scale-host'),
-                                  controller: _scaleHost,
-                                  width: 280,
-                                  height: 46,
-                                  fontSize: 22,
+                                Flexible(
+                                  child: PillField(
+                                    fieldKey: const Key('scale-host'),
+                                    controller: _scaleHost,
+                                    width: 280,
+                                    height: 46,
+                                    fontSize: 22,
+                                  ),
                                 ),
                                 const SizedBox(width: 8),
                                 PillField(
@@ -441,7 +559,7 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
                             ),
                           ],
                           if (sc.kind == ScaleKind.mock) ...[
-                            _Label('模擬重量 (g)'),
+                            _Label(tr('模擬重量 (g)')),
                             PillField(
                               fieldKey: const Key('scale-mock-weight'),
                               controller: _mockWeight,
@@ -453,7 +571,9 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
                           ],
                           if (sc.kind == ScaleKind.none)
                             Text(
-                              '沒有秤時不會送 weight_g,server 會用菜單標準份量估算並標記 estimated。',
+                              tr(
+                                '沒有秤時不會送 weight_g,server 會用菜單標準份量估算並標記 estimated。',
+                              ),
                               style: AppText.size(18, color: Colors.black87),
                             ),
                           const SizedBox(height: 12),
@@ -462,8 +582,8 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
                               PrimaryButton(
                                 key: const Key('live-weight'),
                                 label: state.liveWeightRunning
-                                    ? '停止讀取'
-                                    : '即時讀數',
+                                    ? tr('停止讀取')
+                                    : tr('即時讀數'),
                                 width: 170,
                                 height: 54,
                                 fontSize: 24,
@@ -473,8 +593,47 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
                               ),
                               const SizedBox(width: 16),
                               Expanded(child: _LiveWeight(state: state)),
+                              if (sc.calibrated)
+                                PrimaryButton(
+                                  key: const Key('tare-scale'),
+                                  label: tr('歸零'),
+                                  width: 110,
+                                  height: 54,
+                                  fontSize: 24,
+                                  background: AppColors.periwinkle,
+                                  loading: state.busy,
+                                  onPressed: _tareScale,
+                                ),
                             ],
                           ),
+                          if (sc.supportsCalibration) ...[
+                            const SizedBox(height: 10),
+                            Row(
+                              children: [
+                                PrimaryButton(
+                                  key: const Key('scale-calibration'),
+                                  label: tr('秤校正'),
+                                  width: 170,
+                                  height: 54,
+                                  fontSize: 24,
+                                  onPressed: state.busy
+                                      ? null
+                                      : _openScaleCalibration,
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: Text(
+                                    _calibrationSummary(sc.calibration),
+                                    key: const Key('scale-calibration-info'),
+                                    style: AppText.size(
+                                      17,
+                                      color: Colors.black87,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -485,6 +644,100 @@ class _HardwareSettingsScreenState extends State<HardwareSettingsScreen> {
           ),
         ],
       ),
+    );
+  }
+}
+
+String _calibrationSummary(ScaleCalibration? cal) {
+  if (cal == null) {
+    return tr('尚未校正:數值直接當公克。ESP32 + HX711 (RAW 原始值) 請先做秤校正。');
+  }
+  final parts = [
+    tr('已校正 {time}', {
+      'time': formatAppDateTime(
+        cal.calibratedAt.toLocal(),
+        chineseHyphens: true,
+      ),
+    }),
+    if (cal.r2 != null) 'R² ${cal.r2!.toStringAsFixed(5)}',
+    if (cal.maxAbsResidualG != null)
+      tr('最大殘差 {g} g', {'g': cal.maxAbsResidualG!.toStringAsFixed(1)}),
+    if (cal.taredAt != null)
+      tr('歸零 {time}', {
+        'time': formatAppDateTime(cal.taredAt!.toLocal(), chineseHyphens: true),
+      }),
+  ];
+  return parts.join(' · ');
+}
+
+/// 空秤校正 / 每日檢查的一格:開流程的按鈕 + 上次結果 (時間、合格與否、說明)。
+class _CalibrationEntry extends StatelessWidget {
+  const _CalibrationEntry({
+    required this.buttonKey,
+    required this.infoKey,
+    required this.label,
+    required this.record,
+    required this.never,
+    required this.onPressed,
+  });
+
+  final Key buttonKey;
+  final Key infoKey;
+  final String label;
+  final CalibrationRecord? record;
+
+  /// 還沒做過時的說明。
+  final String never;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final r = record;
+    final body = AppText.size(17, color: Colors.black87);
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        PrimaryButton(
+          key: buttonKey,
+          label: label,
+          width: 170,
+          height: 60,
+          fontSize: 26,
+          onPressed: onPressed,
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: r == null
+              ? Text(never, key: infoKey, style: body)
+              : Text.rich(
+                  TextSpan(
+                    children: [
+                      TextSpan(
+                        text:
+                            '${tr('上次 {time}', {'time': formatAppDateTime(r.at.toLocal(), chineseHyphens: true)})} ',
+                      ),
+                      TextSpan(
+                        text: r.ok ? tr('合格') : tr('不合格'),
+                        style: AppText.size(
+                          19,
+                          color: r.ok ? AppColors.success : AppColors.error,
+                        ),
+                      ),
+                      TextSpan(text: '\n${r.message}'),
+                      if (r.attribution.isNotEmpty)
+                        TextSpan(
+                          text: '\n${r.attribution}',
+                          style: AppText.size(16, color: Colors.black54),
+                        ),
+                    ],
+                  ),
+                  key: infoKey,
+                  style: body,
+                  maxLines: r.attribution.isEmpty ? 4 : 5,
+                  overflow: TextOverflow.ellipsis,
+                ),
+        ),
+      ],
     );
   }
 }
@@ -500,7 +753,7 @@ class _LiveWeight extends StatelessWidget {
       return Text('—', style: AppText.size(30, color: AppColors.periwinkle));
     }
     if (r == null) {
-      return Text('等待秤回應…', style: AppText.size(22, color: AppColors.navy));
+      return Text(tr('等待秤回應…'), style: AppText.size(22, color: AppColors.navy));
     }
     return Row(
       children: [
@@ -522,6 +775,7 @@ class _LiveWeight extends StatelessWidget {
 
 class _Section extends StatelessWidget {
   const _Section({
+    super.key,
     required this.title,
     required this.subtitle,
     required this.children,
@@ -618,7 +872,7 @@ class _TestCaptureDialog extends StatelessWidget {
     return AlertDialog(
       backgroundColor: Colors.white,
       title: Text(
-        q.passed ? '品質檢查通過' : '品質檢查未通過',
+        q.passed ? tr('品質檢查通過') : tr('品質檢查未通過'),
         key: const Key('test-capture-result'),
         style: AppText.size(
           30,
@@ -644,14 +898,46 @@ class _TestCaptureDialog extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('尺寸 ${result.width}x${result.height}', style: style),
                   Text(
-                    '平均亮度 ${q.meanLuma.toStringAsFixed(0)} / 255',
+                    tr('尺寸 {w}x{h}', {'w': result.width, 'h': result.height}),
                     style: style,
                   ),
-                  Text('清晰度 ${q.blurScore.toStringAsFixed(1)}', style: style),
                   Text(
-                    '餐盒 ${q.trayScore.toStringAsFixed(2)} (${q.trayScoreMethod == 'reference' ? '與參考照差異' : '邊緣密度'})',
+                    switch (result.depth) {
+                      null => tr('深度:無 (未使用 RealSense)'),
+                      final d => switch (d.centerMedianMm) {
+                        null => tr('深度:有效 {pct}%', {
+                          'pct': (d.validRatio * 100).toStringAsFixed(0),
+                        }),
+                        final mm => tr('深度:有效 {pct}%,中央 {cm} cm', {
+                          'pct': (d.validRatio * 100).toStringAsFixed(0),
+                          'cm': (mm / 10).toStringAsFixed(1),
+                        }),
+                      },
+                    },
+                    key: const Key('test-capture-depth'),
+                    style: style,
+                  ),
+                  Text(
+                    tr('平均亮度 {luma} / 255', {
+                      'luma': q.meanLuma.toStringAsFixed(0),
+                    }),
+                    style: style,
+                  ),
+                  Text(
+                    tr('清晰度 {score}', {
+                      'score': q.blurScore.toStringAsFixed(1),
+                    }),
+                    style: style,
+                  ),
+                  Text(
+                    q.trayScoreMethod == 'reference'
+                        ? tr('餐盒 {score} (與參考照差異)', {
+                            'score': q.trayScore.toStringAsFixed(2),
+                          })
+                        : tr('餐盒 {score} (邊緣密度)', {
+                            'score': q.trayScore.toStringAsFixed(2),
+                          }),
                     style: style,
                   ),
                   const SizedBox(height: 8),
@@ -669,7 +955,7 @@ class _TestCaptureDialog extends StatelessWidget {
       actions: [
         FilledButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('關閉'),
+          child: Text(tr('關閉')),
         ),
       ],
     );

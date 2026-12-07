@@ -71,15 +71,16 @@
 | 功能 | 狀態 | 說明 |
 |---|---|---|
 | 選病房 → 床位 → 菜色 → 餐前／餐後 → 拍照 → 上傳 | 已有 | |
-| 離線佇列、重試（1s → 5s → 30s → 5m，之後每 30m 直到成功） | 已有 | 以錯誤信封的 `retryable` 為準；舊版 server 沒給時只有 4xx 錯誤信封（408 / 429 除外）不重試，代理回的 HTML 一律重試；遵守 `Retry-After`，見 §6.3 與 README §3.3 |
-| 配對、token 儲存 | 已有 | Linux kiosk 沒有 keyring 時自動改用檔案儲存（權限 600） |
-| 相機擷取 | 已有 | `image_picker` 在 Linux 不支援相機，改用 GStreamer / V4L2、`rpicam-still` |
-| 秤重 | 已有 | 自動讀取秤的數值（USB HID 秤、序列埠秤或 HX711 load cell），餐前餐後各一次，隨照片上傳 |
+| 離線佇列、重試（1s → 5s → 30s → 5m，之後每 30m 直到成功） | 已有 | 以錯誤信封的 `retryable` 為準；舊版 server 沒給時只有 4xx 錯誤信封（408 / 429 除外）不重試，代理回的 HTML 一律重試；遵守 `Retry-After`，見 §6.3 與 docs/API.md §3.3 |
+| 配對、token 儲存 | 已有 | Device Authorization Flow：機台顯示配對碼，管理員在網頁核准，機台輪詢拿 token（docs/API.md §4.1）。Linux kiosk 沒有 keyring 時自動改用檔案儲存（權限 600） |
+| 相機擷取 (RGB-D) | 已有 | Intel RealSense D435f：`deploy/realsense_bridge.py`（pyrealsense2）輸出彩色無損 PNG（1280×720）+ 原始（未對齊）深度 16-bit PNG（848×480，15 幀逐像素中位數）+ meta（`spoonfull-rgbd/2`：深度 / 彩色內參、外參、實際套用的相機設定，見 docs/REALSENSE_CLIENT_SPEC.md §1）。App 把 meta 組成 `capture_meta`（schema 1.0），上傳欄位 `depth`（檔案）/ `capture_meta`（JSON 文字）；對齊、濾波、體積計算都在 server。拍照畫面先顯示相機即時畫面（bridge `--preview` 串流），按快門才拍。開發用「選擇圖片」（無深度） |
+| 秤重 | 已有 | 自動讀取秤的數值（USB HID 秤、序列埠秤或 HX711 load cell），餐前餐後各一次，隨照片上傳。有秤時等讀數穩定才拍；`edge_result.weight_source` 標明來源（`scale` / `manual` / `dummy` 秤到貨前的假值 / `none`） |
+| 空秤校正、每日檢查 | 已有（server 端待做） | RealSense 機台拍空秤盤上傳 `api/machine/calibrations/`，server 當場算世界座標並回合格 / 不合格（§6.4.1、docs/REALSENSE_CLIENT_SPEC.md §4） |
 | 拍照品質檢查 | 已有 | 純 CPU：過暗、過亮、模糊（Laplacian 變異數）、餐盒不在畫面 → 提示重拍 |
-| 壓縮 | 已有 | 長邊 1280、JPEG 品質 80 |
-| 上傳欄位 | 已有 | `weight_g`、`client_record_id`（見 §6.4） |
+| 壓縮 | 已有 | 只有「選擇圖片」：長邊 1280、JPEG 品質 80。RealSense 的彩色 PNG 原檔上傳（尺寸一變內參就對不上） |
+| 上傳欄位 | 已有 | `weight_g`、`client_record_id`、`depth`、`capture_meta`（見 §6.4） |
 | 推播 | 已有 | `api/machine/ws/` 收到 `data_changed` 立刻重抓，見 §6.6 |
-| 自動更新 | 已有 | 每次 push 到 `main` 由 CI 發佈；新版啟動失敗時自動退回上一版（`deploy/README.md` §5） |
+| 自動更新 | 已有 | 每次 push 到 `main` 由 CI 發佈；新版啟動失敗時自動退回上一版（`docs/DEPLOY_NOTES.md` §4） |
 
 ### 5.2 硬體
 
@@ -102,21 +103,23 @@
 
 | 端點 | 對應 server 資料 |
 |---|---|
-| `POST api/machine/pair/` | 新增 `Device` 表。配對碼由 Super Admin 在網頁產生：6 位數、10 分鐘內有效、一次性。成功後發給該機台專屬 token（存雜湊值）。可重複配對（換新 token）。 |
+| `POST api/machine/pair/start/` | 機台送 `hardware_id`（App 的 UUID）與 `app_version`，server 發 `device_code`（機台輪詢用）與 `pairing_code`（顯示給管理員，10 分鐘內有效、一次性）。同一 `hardware_id` 再配對視為同一台機台，舊 token 失效 |
+| `POST api/machine/pair/poll/` | 機台每 `interval` 秒問一次；管理員在網頁「機台管理」輸入配對碼核准後回 `approved` + 專屬 token（存雜湊值）、整數 `device_id`、`device_name`。`EXPIRED` / `DENIED` / `SLOW_DOWN` 的機台行為見 docs/API.md §4.1 |
+| `GET api/machine/me/` | 已配對機台的 `device_id` / `device_name` / `location`；機台啟動時用來確認 token 仍有效 |
 | `GET api/machine/rooms/` | `LTCPatient.room_number` 去重 |
 | `GET api/machine/beds/` | `LTCPatient`：`bed_id = "{room}-{bed}"`，`patient_id = LTCPatient.id`。選填 `?room_id=` 只回該房 |
 | `GET api/machine/meals/` | **當天**的菜色：循環模式依 `day_cycle`，開放模式依 `serve_date`。時段來自 `SystemSettings.lunch_*/dinner_*` |
 | `POST api/machine/records/` | 建立 `FoodIntake`，見 §6.4 |
-| `GET api/machine/health/` | 健康檢查（不需認證）：`status`、`server_time`、`api_version`；機台用來測試連線與檢查時鐘誤差（README §4.0） |
-| `WS api/machine/ws/` | 推播：`LTCPatient` / `SystemSettings` / `Meal` 一變動，server 送 `data_changed`，機台立刻重抓（README §4.7；server 端 `devices/consumers.py`、`devices/events.py`） |
+| `GET api/machine/health/` | 健康檢查（不需認證）：`status`、`server_time`、`api_version`；機台用來測試連線與檢查時鐘誤差（docs/API.md §4.0） |
+| `WS api/machine/ws/` | 推播：`LTCPatient` / `SystemSettings` / `Meal` 一變動，server 送 `data_changed`，機台立刻重抓（docs/API.md §4.7；server 端 `devices/consumers.py`、`devices/events.py`） |
 
 所有回應用 `{ "success": true, "data": {...} }` / `{ "success": false, "error": { "code", "message" } }`。`error.message` 會直接顯示在機台螢幕，用中文。
 
 ### 6.2 認證
 
-- 除配對外，所有請求帶 `Authorization: Bearer <device_token>`。
+- 除配對的 `pair/start/`、`pair/poll/` 與健康檢查外，所有請求帶 `Authorization: Bearer <device_token>`。
 - 每台機台獨立 token，可在網頁上個別停用。**取代現在所有機台共用的 `DEVICE_API_KEY`**；舊 Nano 機台（`X-Device-Key`）在過渡期並行支援，新機台全部上線後移除。
-- token 無效回 **401**，機台會清除 token 並要求重新配對。
+- token 無效（管理員撤銷或重新配對）回 **401**，機台會清除 token 並回到配對畫面重新取碼；WebSocket 以 close code 4401 表示同一件事。
 
 ### 6.3 狀態碼規則（決定機台會不會重送）
 
@@ -125,7 +128,7 @@
 | 成功 | 200 | 標記已同步 |
 | 資料有錯（床位不存在、圖片格式錯） | **422** | 顯示錯誤，**不重試** |
 | `bed_id` 與 `patient_id` 不一致但 `patient_id` 是有效住民 | 200 | 以 `patient_id` 為準收下，回應帶 `bed_mismatch: true` |
-| token 失效 | 401 | 重新配對 |
+| token 失效 | 401 | 回到配對畫面重新取碼 |
 | 限流 | 429（`Retry-After`） | 依 `Retry-After` 稍後重試 |
 | 暫時性問題（資料庫忙、磁碟滿） | **5xx** | 進佇列重試 |
 
@@ -135,7 +138,9 @@
 
 | 欄位 | 來源 | server 處理 |
 |---|---|---|
-| `image` | 相機 | JPEG/PNG，≤ 5 MB |
+| `image` | 相機 | JPEG/PNG，≤ 5 MB。RealSense 機台是 1280×720 無損 PNG 原檔，原樣保存，不轉檔、不縮放 |
+| **`depth`**（選填） | RealSense | 原始深度 848×480、16-bit 單通道 PNG（未對齊；公尺 = 值 × `capture_meta.depth.depth_scale_m`；0 = 量不到），原樣保存 |
+| **`capture_meta`**（選填，JSON 文字） | RealSense bridge + App | 相機參數（schema 1.0：兩組內參、`depth_to_color` 外參、depth scale、序號、韌體、軟體版本、秤的穩定資訊），存進 JSON 欄位。與 `depth` 一起出現；檢查不通過（尺寸不符、缺欄位）時照片照收，標 `depth_status=missing / invalid`，改走面積流程 |
 | `bed_id`、`patient_id` | 同步的床位表 | 兩者對不上但 `patient_id` 是有效住民 → 照收，回 `bed_mismatch: true`；住民不存在 → 422 |
 | `meal_id`、`meal_time_slot` | 同步的今日菜單 | 菜色沒排給這位住民 → **照收，標記 `assignment_mismatch=True`**，不拒絕（現場照片拒了就沒了） |
 | `before_after` | 操作者選 | `before` → `meal_phase='前'`，`after` → `'後'` |
@@ -146,9 +151,15 @@
 
 回應：`record_id`、`duplicate`、`assignment_mismatch`、`bed_mismatch`、`ai_status: "pending"`、`ai_result: null`。機台不等 AI 結果，結果在網頁看；兩個 mismatch 旗標會寫 log 並在紀錄詳情顯示標籤。同一住民同一餐同一天的餐後照會等餐前照上傳後才送。
 
+重拍：同一住民、同一 `meal_id`、同一 `meal_time_slot`、同一天、同一 `before_after` 又收到新的 `client_record_id` → 以 `capture_time` 最新的一筆為準，舊的標記已取代、保留備查。
+
+#### 6.4.1 `api/machine/calibrations/`（空秤校正與每日檢查）
+
+RealSense 機台拍空秤盤上傳，沒有住民、沒有菜。multipart 欄位：`kind`（`calibration` / `daily_check`）、`image`、`depth`、`capture_meta`（格式同上；`calibration` 的深度是 30 幀中位數）、`device_id`、`capture_time`、`client_record_id`（去重鍵）。server 當場算完，回 `calibration_id`、`status`（`ok` / `failed`）、`reason`、`stats`；判定不合格也回 200。機台顯示結果，不進離線佇列。之後每筆用餐紀錄由 server 自己找該機台最新一筆合格的校正，機台不帶編號。欄位與原因代碼見 docs/API.md §4.8。
+
 ### 6.5 預留欄位
 
-`edge_result`（JSON，選填）：日後若機台跑即時檢查，結果放這裡。server 現在只存不處理。
+`edge_result`（JSON）：機台端的附帶資訊。目前有 `weight_source`（`scale` / `manual` / `dummy` / `none`；只有餐前餐後都是 `scale` 才做秤 + 相機融合）、`depth_attached`、`quality_check`、照服員備註 `note_tags` / `note`。日後若機台跑即時檢查，結果也放這裡。
 
 ### 6.6 推播 `api/machine/ws/`（舊路徑 `ws/machine/` 只剩區網可用）
 
@@ -158,8 +169,8 @@
 
 | 表 | 變更 |
 |---|---|
-| `Device`（新） | `device_id`(UUID, unique)、`name`、`location`、`token_hash`、`paired_at`、`last_seen_at`、`is_active` |
-| `PairingCode`（新） | `code`、`created_by`、`expires_at`、`used_by_device` |
+| `Device`（新） | 整數 id（回給機台當 `device_id`）、`hardware_id`(App 的 UUID, unique)、`name`（管理員設定）、`location`、`token_hash`、`paired_at`、`last_seen_at`、`is_active` |
+| `DeviceAuthorization`（新） | `device_code`(64 hex)、`pairing_code`、`hardware_id`、`app_version`、`status`(pending / approved / denied / expired)、`expires_at`、`approved_by` |
 | `FoodIntake` | 新增 `captured_at`、`client_record_id`(unique, nullable)、`device`(FK Device, nullable)、`assignment_mismatch`、`vision_status`(pending/running/done/failed)、`edge_result`(JSON)。`weight_g` 既有。 |
 | `DishIntake`（新） | 每筆 `FoodIntake` 每道菜一列：`food_intake`、`dish_name`（來自菜單）、`compartment_index`、`mask`(RLE 或 polygon)、`area_px`、`matched_by`(yolo_class / vlm / manual)。餐後紀錄另有 `before_area_px`、`remaining_ratio`、`eaten_g` |
 | `LeftoverAnalysis` | 保留為餐後的總結（總剩餘比例、重量比對、狀態）。`vlm_*` 欄位改為選填。 |
