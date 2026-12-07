@@ -208,6 +208,7 @@ class RecordState extends ChangeNotifier {
     ImageQualityReport? quality,
     List<String> noteTags = const [],
     String? note,
+    List<LocalMealRecord> voidAfter = const [],
   }) async {
     uploading = true;
     notifyListeners();
@@ -231,6 +232,10 @@ class RecordState extends ChangeNotifier {
         noteTags: noteTags,
         note: note,
       );
+      // 重拍的餐前收下了 (已上傳或進佇列) 才把同一餐的餐後作廢;本機驗證沒過就不動。
+      if (phase == MealPhase.before && voidAfter.isNotEmpty) {
+        await _services.records.voidAfterRecords(voidAfter);
+      }
       // 佇列在背景處理:裡面若有其他待傳項目,不該讓使用者等它們全部傳完。
       if (outcome.status == UploadOutcomeStatus.queued) {
         unawaited(_services.sync.processQueue());
@@ -246,44 +251,57 @@ class RecordState extends ChangeNotifier {
   Future<List<LocalMealRecord>> recordsFor(String bedId, DateTime day) =>
       _services.records.recordsForBed(bedId, day);
 
-  /// 重拍規則 (實驗流程 6-4.6):餐前只能在餐後拍攝之前重拍。
+  /// 重拍規則 (2026-12-07 使用者指定,取代實驗流程 6-4.6 的「拍過餐後就不能重拍餐前」):
+  /// * 重拍餐後 → 直接取代舊的那張 (新的一筆,server 以最新的為準);
+  /// * 已經有餐後還重拍餐前 → 餐前換了,那張餐後跟著作廢,要重新拍餐後。
   ///
-  /// [records] 裡有同一位住民、同一份膳食、同一個時段、[day] 當天 (機台時間) 的
-  /// 餐後紀錄時回傳 true — 這時不能再拍餐前。不論那筆餐後有沒有上傳成功都算:
-  /// 餐已經吃過,再拍的「餐前」不會是餐前的樣子。
+  /// [records] 裡同一位住民、同一份膳食、同一個時段、[day] 當天 (機台時間) 的餐後紀錄,
+  /// 也就是重拍餐前會作廢的那幾張。不論上傳成功了沒都算。
+  static List<LocalMealRecord> afterRecordsOfMeal(
+    Iterable<LocalMealRecord> records, {
+    required String patientId,
+    required String mealId,
+    required String timeSlotId,
+    required DateTime day,
+  }) => [
+    for (final r in records)
+      if (r.beforeAfter == MealPhase.after &&
+          r.patientId == patientId &&
+          LocalMealRecord.mealIdsMatch(r.mealId, mealId) &&
+          r.mealTimeSlot == timeSlotId &&
+          _sameDay(fromUnix(r.captureTime), day))
+        r,
+  ];
+
+  static bool _sameDay(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month && a.day == b.day;
+
+  /// 這一餐已經有餐後紀錄 (重拍餐前會讓它作廢,見 [afterRecordsOfMeal])。
   static bool beforeBlockedByAfter(
     Iterable<LocalMealRecord> records, {
     required String patientId,
     required String mealId,
     required String timeSlotId,
     required DateTime day,
-  }) {
-    for (final r in records) {
-      if (r.beforeAfter != MealPhase.after) continue;
-      if (r.patientId != patientId ||
-          !LocalMealRecord.mealIdsMatch(r.mealId, mealId) ||
-          r.mealTimeSlot != timeSlotId) {
-        continue;
-      }
-      final t = fromUnix(r.captureTime);
-      if (t.year == day.year && t.month == day.month && t.day == day.day) {
-        return true;
-      }
-    }
-    return false;
-  }
+  }) => afterRecordsOfMeal(
+    records,
+    patientId: patientId,
+    mealId: mealId,
+    timeSlotId: timeSlotId,
+    day: day,
+  ).isNotEmpty;
 
-  /// [bed] 的住民在 [day] (預設今天) 這一餐是不是已經拍過餐後 → 不能再拍餐前。
-  Future<bool> beforeRetakeBlocked({
+  /// [bed] 的住民在 [day] (預設今天) 這一餐已經拍過的餐後:重拍餐前會作廢它們。
+  Future<List<LocalMealRecord>> afterRecordsToVoid({
     required BedData bed,
     required MealData? meal,
     required TimeSlot slot,
     DateTime? day,
   }) async {
     final patientId = bed.patientId;
-    if (patientId == null) return false;
+    if (patientId == null) return const [];
     final d = day ?? DateTime.now();
-    return beforeBlockedByAfter(
+    return afterRecordsOfMeal(
       await recordsFor(bed.bedId, d),
       patientId: patientId,
       mealId: meal?.mealId ?? '',

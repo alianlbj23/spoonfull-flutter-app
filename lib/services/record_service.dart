@@ -72,6 +72,33 @@ class RecordService {
   /// 秤讀數的來源:真的秤 → `scale`;模擬秤 → `dummy`。
   WeightSource get scaleWeightSource => _hardware.scaleWeightSource;
 
+  /// 重拍餐前時把同一餐的餐後作廢 (餐前換了,那張餐後就對不上,要重拍):
+  /// 還在佇列裡沒送出去的不再上傳,本機紀錄與照片刪掉。
+  ///
+  /// 已經上傳的那張 server 上還在:機台沒有刪除 API,由 server 依
+  /// 「餐後的 capture_time 早於同一餐最新的餐前 → 作廢」處理 (docs/API.md §4.6)。
+  Future<void> voidAfterRecords(Iterable<LocalMealRecord> records) async {
+    final ids = {
+      for (final r in records)
+        if (r.beforeAfter == MealPhase.after) r.localId,
+    };
+    if (ids.isEmpty) return;
+    for (final item in await _storage.getQueueItems()) {
+      if (ids.contains(item.requestData['local_id'])) {
+        await _storage.deleteQueueItem(item.queueId);
+      }
+    }
+    for (final r in records) {
+      if (!ids.contains(r.localId)) continue;
+      Log.i(
+        'after record ${r.localId} voided by a retaken before '
+        '(server id ${r.recordId}, ${r.syncStatus.name})',
+      );
+      await _storage.deleteRecord(r.localId);
+      await discardImage(r.imagePath);
+    }
+  }
+
   /// 刪掉沒要用的照片 (取消、重拍) 連同它的深度圖與 meta。
   Future<void> discardImage(String path) async {
     try {

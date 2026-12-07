@@ -173,9 +173,30 @@ class HardwareState extends ChangeNotifier {
   /// ([CalibrationService.startupCalibrationDue])。
   bool get startupCalibrationDue => _services.calibration.startupCalibrationDue;
 
-  /// 開 App 時把秤盤標記和上次校正比對;沒偏移就放行,否則回傳要校正的原因
-  /// ([CalibrationService.checkStartupPlane])。
+  Future<StartupPlaneCheck>? _startupCheck;
+
+  /// 歡迎畫面一出來就先在背景比對秤盤標記 ([CalibrationService.checkStartupPlane]),
+  /// 使用者按「開始使用」時多半已經比完,不用再等相機。重複呼叫沒有作用。
+  void prewarmStartupCheck() {
+    if (!startupCalibrationDue || _startupCheck != null) return;
+    _startupCheck = _runStartupCheck();
+  }
+
+  /// 開 App 的比對結果:沒偏移就放行,否則回傳要校正的原因。
+  /// 背景那次 ([prewarmStartupCheck]) 還在跑就等它;它比不出來 (例如當時標記被擋住)
+  /// 就再拍一次,以按下去這一刻的秤盤為準。
   Future<StartupPlaneCheck> checkStartupPlane() async {
+    final warm = _startupCheck;
+    if (warm != null) {
+      final result = await warm;
+      _startupCheck = null;
+      // 比不出來才重拍;已經確定偏移 / 沒有校正的,再拍一次結論也一樣。
+      if (result.verdict != StartupPlaneVerdict.unknown) return result;
+    }
+    return _runStartupCheck();
+  }
+
+  Future<StartupPlaneCheck> _runStartupCheck() async {
     try {
       return await _services.calibration.checkStartupPlane();
     } finally {

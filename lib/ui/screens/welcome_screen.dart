@@ -54,6 +54,12 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
         _lastStatus != PairingStatus.notPaired &&
         _lastStatus != PairingStatus.pairing;
     _lastStatus = status;
+    // 已配對:趁使用者還沒按「開始使用」,先在背景比對秤盤標記 (進場不用再等相機)。
+    if (device.isPaired) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) context.read<HardwareState>().prewarmStartupCheck();
+      });
+    }
     if (became && device.isConfigured) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         // 設定畫面儲存後會自己開配對畫面;只有歡迎畫面在最上層時才由這裡開。

@@ -267,6 +267,25 @@ void main() {
       });
     });
 
+    test('uploadProgress rises to 1 while sending and resets after', () async {
+      final seen = <double?>[];
+      void record() => seen.add(uploadProgress.value);
+      uploadProgress.addListener(record);
+      addTearDown(() => uploadProgress.removeListener(record));
+      // 比一個分塊 (16 KB) 大,進度才會分好幾次回報。
+      File('${tmp.path}/a.jpg').writeAsBytesSync(List.filled(50000, 7));
+      await send(upload());
+      expect(seen.first, 0);
+      expect(seen.last, isNull);
+      final sent = seen.whereType<double>().toList();
+      expect(sent.last, 1);
+      expect(sent.length, greaterThan(3));
+      for (var i = 1; i < sent.length; i++) {
+        expect(sent[i], greaterThanOrEqualTo(sent[i - 1]));
+      }
+      expect(uploadProgress.value, isNull);
+    });
+
     test('JPEG photo keeps its own content type', () async {
       File('${tmp.path}/a.jpg').writeAsBytesSync([0xFF, 0xD8, 1, 2]);
       final body = await send(upload());

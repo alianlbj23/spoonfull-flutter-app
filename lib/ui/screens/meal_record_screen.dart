@@ -21,7 +21,7 @@ import 'photo_confirm_screen.dart';
 ///
 /// 重拍 (實驗流程 6-4.6、U5.2) 就是同一個按鈕再拍一次:會是一筆新的紀錄
 /// (新的 client_record_id),server 以最新的一筆為準。目前時段今天已經拍過的,
-/// 按鈕改顯示「重拍餐前 / 重拍餐後」。餐前只能在餐後拍攝之前重拍。
+/// 按鈕改顯示「重拍餐前 / 重拍餐後」。已經有餐後還重拍餐前,那張餐後會作廢。
 ///
 /// 缺餐後 (實驗流程 照服員每餐步驟 8):今天有餐前、還沒有餐後的一餐,畫面下方
 /// 可以「標記缺餐後」;標記後顯示「缺餐後」並可取消,取消前不能拍那一餐的餐後。
@@ -171,8 +171,8 @@ class _MealRecordScreenState extends State<MealRecordScreen> {
 
   Future<void> _start(BuildContext context, MealPhase phase) async {
     final state = context.read<RecordState>();
-    // 餐前只能在餐後拍攝之前重拍:以確認畫面會預選的時段與膳食先檢查一次,
-    // 免得拍完才被擋下。真正的把關在確認畫面按「上傳」時 (那時才確定時段與膳食)。
+    // 已經有餐後還重拍餐前會讓餐後作廢:以目前時段先提醒一次,免得拍完才知道。
+    // 真正的確認在確認畫面按「上傳」時 (那時才確定時段)。
     if (phase == MealPhase.before) {
       final slot = state.currentTimeSlot();
       final meal = state.defaultMealFor(slot, patientId: bed.patientId);
@@ -304,7 +304,7 @@ class _MealRecordScreenState extends State<MealRecordScreen> {
               key: const Key('phase-before'),
               label: beforeShot ? tr('重拍餐前') : MealPhase.before.label,
               hint: afterShot
-                  ? tr('今天{meal}已拍過餐後,不能再重拍餐前', {'meal': mealLabel})
+                  ? tr('今天{meal}已拍過餐後,重拍餐前要連餐後一起重拍', {'meal': mealLabel})
                   : beforeShot
                   ? tr('今天{meal}已拍過,再拍會取代舊的', {'meal': mealLabel})
                   : null,
@@ -564,7 +564,7 @@ class PlaceMealDialog extends StatelessWidget {
   }
 }
 
-/// 這一餐已經拍過餐後,不能再重拍餐前 (實驗流程 6-4.6)。
+/// 這一餐已經拍過餐後:先提醒重拍餐前會讓那張餐後作廢 (拍之前)。
 /// 要拍的其實是別的時段或別份膳食時可以「繼續」,到確認畫面再選;回傳 true。
 class BeforeBlockedDialog extends StatelessWidget {
   const BeforeBlockedDialog({super.key, required this.mealLabel});
@@ -585,13 +585,13 @@ class BeforeBlockedDialog extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              tr('不能重拍餐前'),
+              tr('重拍餐前,餐後會作廢'),
               key: const Key('before-blocked'),
               style: AppText.size(38, color: AppColors.orangeText),
             ),
             const SizedBox(height: 12),
             Text(
-              tr('今天的{meal}已經拍過餐後,不能再重拍餐前。\n如果要拍的是別的時段或別份膳食,請按「繼續」,在下一個畫面選擇。', {
+              tr('今天的{meal}已經拍過餐後。重拍餐前的話,那張餐後會作廢,要重新拍餐後。\n要拍的是別的時段也請按「繼續」,在下一個畫面選擇。', {
                 'meal': mealLabel,
               }),
               style: AppText.size(26, color: Colors.black87),
