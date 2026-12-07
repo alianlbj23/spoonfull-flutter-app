@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_colors.dart';
@@ -9,6 +8,8 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/time_utils.dart';
 import '../../data/models/local_meal_record.dart';
 import '../../data/models/weight_reading.dart';
+import '../../l10n/date_format.dart';
+import '../../l10n/l10n.dart';
 import '../../state/record_state.dart';
 import '../widgets/buttons.dart';
 
@@ -26,12 +27,11 @@ class RecordDetailDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final (syncLabel, syncColor) = switch (record.syncStatus) {
-      SyncStatus.synced => ('已上傳', AppColors.success),
-      SyncStatus.pending => ('等待上傳', AppColors.orangeText),
-      SyncStatus.failed => ('上傳失敗', AppColors.error),
+      SyncStatus.synced => (tr('已上傳'), AppColors.success),
+      SyncStatus.pending => (tr('等待上傳'), AppColors.orangeText),
+      SyncStatus.failed => (tr('上傳失敗'), AppColors.error),
     };
-    final time = DateFormat('yyyy/MM/dd HH:mm')
-        .format(fromUnix(record.captureTime));
+    final time = formatAppDateTime(fromUnix(record.captureTime));
 
     return Dialog(
       backgroundColor: Colors.white,
@@ -65,42 +65,76 @@ class RecordDetailDialog extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(title, style: AppText.size(40, color: AppColors.navy)),
-                    const SizedBox(height: 8),
-                    _kv('拍攝時間', time),
-                    _kv('同步狀態', syncLabel, color: syncColor),
-                    if (record.bedMismatch || record.assignmentMismatch)
-                      Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 3),
-                        child: Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
+                    // 內容多 (備註、錯誤、AI 結果) 時可以捲動,按鈕固定在底部。
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            if (record.bedMismatch)
-                              const MismatchBadge(
-                                key: Key('badge-bed-mismatch'),
-                                label: '床位與住民不符',
+                            Text(
+                              title,
+                              style: AppText.size(40, color: AppColors.navy),
+                            ),
+                            const SizedBox(height: 8),
+                            _kv(tr('拍攝時間'), time),
+                            _kv(tr('同步狀態'), syncLabel, color: syncColor),
+                            if (record.bedMismatch || record.assignmentMismatch)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 3,
+                                ),
+                                child: Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  children: [
+                                    if (record.bedMismatch)
+                                      MismatchBadge(
+                                        key: const Key('badge-bed-mismatch'),
+                                        label: tr('床位與住民不符'),
+                                      ),
+                                    if (record.assignmentMismatch)
+                                      MismatchBadge(
+                                        key: const Key(
+                                          'badge-assignment-mismatch',
+                                        ),
+                                        label: tr('非指派膳食'),
+                                      ),
+                                  ],
+                                ),
                               ),
-                            if (record.assignmentMismatch)
-                              const MismatchBadge(
-                                key: Key('badge-assignment-mismatch'),
-                                label: '非指派膳食',
+                            if (record.recordId != null)
+                              _kv(tr('紀錄編號'), record.recordId!),
+                            if (record.weightG != null)
+                              _kv(
+                                tr('整盤重量'),
+                                record.weightSource == WeightSource.manual
+                                    ? tr('{g} g (手動)', {
+                                        'g': record.weightG!.toStringAsFixed(0),
+                                      })
+                                    : '${record.weightG!.toStringAsFixed(0)} g',
                               ),
+                            if (record.hasNote)
+                              KeyedSubtree(
+                                key: const Key('record-note'),
+                                child: _kv(
+                                  tr('備註'),
+                                  record.noteSummary,
+                                  maxLines: 3,
+                                ),
+                              ),
+                            if (record.errorMessage != null)
+                              _kv(
+                                tr('錯誤'),
+                                record.errorMessage!,
+                                color: AppColors.error,
+                              ),
+                            const Divider(height: 24),
+                            AiResultView(record: record),
                           ],
                         ),
                       ),
-                    if (record.recordId != null) _kv('紀錄編號', record.recordId!),
-                    if (record.weightG != null)
-                      _kv(
-                        '整盤重量',
-                        '${record.weightG!.toStringAsFixed(0)} g'
-                            '${record.weightSource == WeightSource.manual ? ' (手動)' : ''}',
-                      ),
-                    if (record.errorMessage != null)
-                      _kv('錯誤', record.errorMessage!, color: AppColors.error),
-                    const Divider(height: 24),
-                    AiResultView(record: record),
-                    const Spacer(),
+                    ),
+                    const SizedBox(height: 8),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
@@ -109,7 +143,7 @@ class RecordDetailDialog extends StatelessWidget {
                           const SizedBox(width: 12),
                         ],
                         PrimaryButton(
-                          label: '關閉',
+                          label: tr('關閉'),
                           width: 130,
                           height: 64,
                           fontSize: 28,
@@ -128,28 +162,36 @@ class RecordDetailDialog extends StatelessWidget {
     );
   }
 
-  static Widget _kv(String k, String v, {Color? color}) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 3),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 110,
-          child: Text(k, style: AppText.size(20, color: AppColors.navy)),
-        ),
-        Expanded(
-          child: Text(
-            v,
-            style: TextStyle(
-              fontSize: 20,
-              color: color ?? Colors.black87,
-              fontWeight: FontWeight.w600,
+  static Widget _kv(String k, String v, {Color? color, int? maxLines}) =>
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: L10n.current == AppLanguage.zhTW ? 110 : 160,
+              child: Padding(
+                padding: EdgeInsets.only(
+                  right: L10n.current == AppLanguage.zhTW ? 0 : 8,
+                ),
+                child: Text(k, style: AppText.size(20, color: AppColors.navy)),
+              ),
             ),
-          ),
+            Expanded(
+              child: Text(
+                v,
+                maxLines: maxLines,
+                overflow: maxLines == null ? null : TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 20,
+                  color: color ?? Colors.black87,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
         ),
-      ],
-    ),
-  );
+      );
 }
 
 /// server 收下紀錄但標記有問題 (bed_mismatch / assignment_mismatch) 的小標籤。
@@ -198,38 +240,44 @@ class AiResultView extends StatelessWidget {
   Widget build(BuildContext context) {
     final ai = record.aiResult;
     final status = switch (record.aiStatus) {
-      AiStatus.pending => '等待辨識',
-      AiStatus.processing => '辨識中',
-      AiStatus.completed => '辨識完成',
-      AiStatus.failed => '辨識失敗',
+      AiStatus.pending => tr('AI 辨識:等待辨識'),
+      AiStatus.processing => tr('AI 辨識:辨識中'),
+      AiStatus.completed => tr('AI 辨識:辨識完成'),
+      AiStatus.failed => tr('AI 辨識:辨識失敗'),
     };
-    String yesNo(bool? v) => v == null ? '—' : (v ? '是' : '否');
+    String yesNo(bool? v) => v == null ? '—' : (v ? tr('是') : tr('否'));
 
     return Column(
       key: const Key('ai-result'),
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('AI 辨識:$status', style: AppText.size(24, color: AppColors.navy)),
+        Text(status, style: AppText.size(24, color: AppColors.navy)),
         if (ai != null) ...[
           const SizedBox(height: 6),
           if (ai.leftoverPercentage != null)
             _Meter(
-              label: '剩餘量',
+              label: tr('剩餘量'),
               value: ai.leftoverPercentage! / 100,
               text: '${ai.leftoverPercentage!.toStringAsFixed(0)}%',
             ),
           if (ai.confidence != null)
             _Meter(
-              label: '信心度',
+              label: tr('信心度'),
               value: ai.confidence!,
               text: '${(ai.confidence! * 100).toStringAsFixed(0)}%',
             ),
           Text(
-            '偵測到食物:${yesNo(ai.hasFood)}   偵測到人員:${yesNo(ai.hasPerson)}',
+            tr('偵測到食物:{food}   偵測到人員:{person}', {
+              'food': yesNo(ai.hasFood),
+              'person': yesNo(ai.hasPerson),
+            }),
             style: const TextStyle(fontSize: 18),
           ),
           if (ai.note != null && ai.note!.isNotEmpty)
-            Text('備註:${ai.note}', style: const TextStyle(fontSize: 18)),
+            Text(
+              tr('備註:{note}', {'note': ai.note}),
+              style: const TextStyle(fontSize: 18),
+            ),
         ],
       ],
     );
@@ -249,8 +297,13 @@ class _Meter extends StatelessWidget {
     child: Row(
       children: [
         SizedBox(
-          width: 80,
-          child: Text(label, style: const TextStyle(fontSize: 18)),
+          width: L10n.current == AppLanguage.zhTW ? 80 : 140,
+          child: Padding(
+            padding: EdgeInsets.only(
+              right: L10n.current == AppLanguage.zhTW ? 0 : 8,
+            ),
+            child: Text(label, style: const TextStyle(fontSize: 18)),
+          ),
         ),
         Expanded(
           child: ClipRRect(
@@ -306,7 +359,7 @@ class _RetryButtonState extends State<_RetryButton> {
   @override
   Widget build(BuildContext context) => PrimaryButton(
     key: const Key('retry-upload'),
-    label: '重新上傳',
+    label: tr('重新上傳'),
     width: 170,
     height: 64,
     fontSize: 28,

@@ -639,6 +639,20 @@ def describe_device(dev, rs) -> dict:
     }
 
 
+def apply_device_settings(rs, dev, settings: dict) -> dict:
+    """對還沒開串流的相機套用設定 (apply_settings 的包裝:從裝置取出感測器與 Advanced Mode)。"""
+    depth_sensor = dev.first_depth_sensor()
+    try:
+        color_sensor = dev.first_color_sensor()
+    except Exception:  # noqa: BLE001
+        color_sensor = None
+    try:
+        advanced = rs.rs400_advanced_mode(dev)
+    except Exception:  # noqa: BLE001
+        advanced = None
+    return apply_settings(rs, depth_sensor, color_sensor, advanced, settings)
+
+
 def find_devices(rs, serial: str | None = None) -> list:
     ctx = rs.context()
     devices = list(ctx.query_devices())
@@ -694,20 +708,15 @@ class RealSession:
             raise NoDevice("找不到 RealSense 相機" + (f" (序號 {args.serial})" if args.serial else "")
                            + ",請確認 USB 3 線已接好")
         self.info = describe_device(devices[0], rs)
+        # 相機設定要在開串流「之前」套用。實機 (D435、韌體 5.17.3.10、USB 2.1) 量到:串流中設 visual preset
+        # 會失敗 (get_xu ... Resource temporarily unavailable),而且緊接著改 depth_units 之後,影格標示
+        # 0.0001 m、實際內容卻還是 0.001 m 的值 → 深度整張差 10 倍。先設定再開串流兩者都正常。
+        self.applied = apply_device_settings(rs, devices[0], settings)
         self.pipeline, profile = start_pipeline(rs, self.info["serial"], args.width, args.height,
                                                 args.depth_width, args.depth_height)
         try:
             dev = profile.get_device()
             depth_sensor = dev.first_depth_sensor()
-            try:
-                color_sensor = dev.first_color_sensor()
-            except Exception:  # noqa: BLE001
-                color_sensor = None
-            try:
-                advanced = rs.rs400_advanced_mode(dev)
-            except Exception:  # noqa: BLE001
-                advanced = None
-            self.applied = apply_settings(rs, depth_sensor, color_sensor, advanced, settings)
             self.depth_scale = float(depth_sensor.get_depth_scale())  # 套用 depth_units 之後才讀
             dp = profile.get_stream(rs.stream.depth).as_video_stream_profile()
             cp = profile.get_stream(rs.stream.color).as_video_stream_profile()
@@ -944,10 +953,66 @@ def collect_frames(session, n: int, deadline: float, first=None):
     return np.array(last[0], copy=True), depths
 
 
+def marker_depths(np, rgb, depth, meta: dict) -> list | None:
+    """拍到的 ArUco 標記 (ID 0～3) 各自的影像位置與深度 → [{"id", "center_px", "depth_m", "points"}]。
+
+    標記貼在秤盤平面上、不會被便當蓋住,所以每次拍攝都看得到「平面現在在哪」。App 拿來和上次空秤校正
+    時的值比 (相機或秤盤被動過、換了秤盤 → 差很多 → 要重新校正)。只給機台自己用,不上傳;
+    世界座標仍由 server 算。OpenCV 沒有 aruco 模組時回傳 None,沒看到的標記不在清單裡。
+    深度圖沒有對齊彩色,所以先把深度點投到彩色影像,再取落在標記範圍內的點的中位數。
+    """
+    try:
+        import cv2
+
+        aruco = cv2.aruco
+        dictionary = _aruco_dictionary(aruco)
+        gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        if hasattr(aruco, "ArucoDetector"):
+            corners, ids, _ = aruco.ArucoDetector(dictionary, aruco.DetectorParameters()).detectMarkers(gray)
+        else:
+            corners, ids, _ = aruco.detectMarkers(gray, dictionary, parameters=aruco.DetectorParameters_create())
+    except (ImportError, AttributeError):
+        return None
+    if ids is None:
+        return []
+    di, ci, d2c = meta["depth"]["intrinsics"], meta["color"]["intrinsics"], meta["depth_to_color"]
+    v, u = np.nonzero(depth)
+    z = depth[v, u].astype(np.float64) * meta["depth"]["depth_scale_m"]
+    pd = np.stack([(u - di["ppx"]) / di["fx"] * z, (v - di["ppy"]) / di["fy"] * z, z], axis=1)
+    rot = np.array(d2c["rotation"], dtype=np.float64).reshape(3, 3).T  # librealsense 是 column-major
+    pc = pd @ rot.T + np.array(d2c["translation_m"], dtype=np.float64)
+    ok = pc[:, 2] > 0
+    pc = pc[ok]
+    uc = ci["fx"] * pc[:, 0] / pc[:, 2] + ci["ppx"]
+    vc = ci["fy"] * pc[:, 1] / pc[:, 2] + ci["ppy"]
+    out = []
+    for quad, marker_id in sorted(zip(corners, ids.ravel()), key=lambda t: int(t[1])):
+        if not 0 <= int(marker_id) <= 3:
+            continue
+        q = quad.reshape(4, 2).astype(np.float64)
+        cx, cy = q.mean(axis=0)
+        radius = 0.4 * float(np.mean(np.linalg.norm(q - np.roll(q, 1, axis=0), axis=1)))  # 邊長的 0.4 倍
+        near = (uc - cx) ** 2 + (vc - cy) ** 2 <= radius ** 2
+        count = int(np.count_nonzero(near))
+        out.append({
+            "id": int(marker_id),
+            "center_px": [round(float(cx), 1), round(float(cy), 1)],
+            "depth_m": round(float(np.median(pc[near, 2])), 5) if count >= 20 else None,
+            "points": count,
+        })
+    return out
+
+
 def take_capture(session, n: int, deadline: float, first=None):
     rgb, depths = collect_frames(session, n, deadline, first)
     depth = merge_depth_frames(depths)
-    return rgb, depth, session.meta(depth, n, len(depths))
+    meta = session.meta(depth, n, len(depths))
+    try:
+        meta["markers"] = marker_depths(session.np, rgb, depth, meta)
+    except Exception as e:  # noqa: BLE001 - 這只是機台自己的檢查用資料,算不出來不能讓拍攝失敗
+        log(f"計算 ArUco 標記深度失敗 ({e}),略過")
+        meta["markers"] = None
+    return rgb, depth, meta
 
 
 def capture_once(args, color_path: Path, depth_path: Path, meta_path: Path) -> int:

@@ -10,6 +10,7 @@ import '../../core/errors/app_exception.dart';
 import '../../core/utils/image_quality_analyzer.dart';
 import '../../core/utils/logger.dart';
 import '../../data/models/image_quality.dart';
+import '../../l10n/l10n.dart';
 import 'depth_image.dart';
 
 /// 處理後的照片:已縮放、重新編碼為 JPEG,並附品質檢查結果。
@@ -60,7 +61,7 @@ class ImagePipeline {
   }) async {
     final source = File(sourcePath);
     if (!await source.exists()) {
-      throw const AppException(AppErrorType.localValidation, '找不到照片檔案');
+      throw AppException(AppErrorType.localValidation, tr('找不到照片檔案'));
     }
     final bytes = await source.readAsBytes();
     Uint8List? reference;
@@ -93,15 +94,73 @@ class ImagePipeline {
     );
   }
 
+  /// 只做品質檢查,**不動檔案** (RealSense 的彩色 PNG:尺寸一變內參就對不上,
+  /// 所以不縮放、不旋轉、不重新編碼,原檔直接上傳)。
+  Future<ProcessedCapture> inspect({
+    required String path,
+    String? referencePath,
+  }) async {
+    final file = File(path);
+    if (!await file.exists()) {
+      throw AppException(AppErrorType.localValidation, tr('找不到照片檔案'));
+    }
+    final bytes = await file.readAsBytes();
+    Uint8List? reference;
+    if (referencePath != null) {
+      final ref = File(referencePath);
+      if (await ref.exists()) reference = await ref.readAsBytes();
+    }
+    final r = useIsolate
+        ? await Isolate.run(() => inspectBytes(bytes, reference: reference))
+        : inspectBytes(bytes, reference: reference);
+    return ProcessedCapture(
+      path: path,
+      width: r.width,
+      height: r.height,
+      quality: r.quality,
+    );
+  }
+
+  /// 純函式:解碼後只分析品質,不改影像。
+  static ({int width, int height, ImageQualityReport quality}) inspectBytes(
+    Uint8List bytes, {
+    Uint8List? reference,
+  }) {
+    final image = img.decodeImage(bytes);
+    if (image == null) {
+      throw AppException(
+        AppErrorType.localValidation,
+        tr('無法解碼照片,請重新拍攝'),
+        code: 'INVALID_IMAGE_FORMAT',
+      );
+    }
+    final gray = GrayImage.from(image);
+    GrayImage? refGray;
+    if (reference != null) {
+      final ref = img.decodeImage(reference);
+      if (ref != null) refGray = GrayImage.from(img.bakeOrientation(ref));
+    }
+    if (refGray != null &&
+        (refGray.width != gray.width || refGray.height != gray.height)) {
+      refGray = null;
+    }
+    return (
+      width: image.width,
+      height: image.height,
+      quality: ImageQualityAnalyzer.analyze(gray, reference: refGray),
+    );
+  }
+
   /// 深度圖統計 (有效像素比例、中央距離);讀不到或不是 PNG 時回 null。
-  Future<DepthStats?> analyzeDepth(String path) async {
+  /// [unitM]:深度圖一個單位是幾公尺。
+  Future<DepthStats?> analyzeDepth(String path, {double unitM = 0.001}) async {
     final file = File(path);
     if (!await file.exists()) return null;
     final bytes = await file.readAsBytes();
     try {
       return useIsolate
-          ? await Isolate.run(() => DepthStats.analyze(bytes))
-          : DepthStats.analyze(bytes);
+          ? await Isolate.run(() => DepthStats.analyze(bytes, unitM: unitM))
+          : DepthStats.analyze(bytes, unitM: unitM);
     } on Object catch (e) {
       Log.i('depth analyze failed: $e');
       return null;
@@ -117,9 +176,9 @@ class ImagePipeline {
   }) {
     var image = img.decodeImage(bytes);
     if (image == null) {
-      throw const AppException(
+      throw AppException(
         AppErrorType.localValidation,
-        '無法解碼照片,請重新拍攝',
+        tr('無法解碼照片,請重新拍攝'),
         code: 'INVALID_IMAGE_FORMAT',
       );
     }

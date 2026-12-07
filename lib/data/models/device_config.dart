@@ -52,11 +52,7 @@ class DeviceConfig {
 /// [host] 可以是完整網址 (`https://foodintakesystem.com`) 或主機名稱 / IP;
 /// [port] 可省略 (依協定預設 443 / 80)。解析規則見 [ServerAddress]。
 class ServerSettings {
-  const ServerSettings({
-    this.host = '',
-    this.port = '',
-    this.placeId = '',
-  });
+  const ServerSettings({this.host = '', this.port = '', this.placeId = ''});
 
   final String host;
   final String port;
@@ -69,9 +65,11 @@ class ServerSettings {
 
   /// 實際連線用的 BASE_URL (結尾有 `/`)。已存的舊設定即使是公開網域的 http
   /// 也照常連線 (設定畫面會提示改用 https)。
-  String? get baseUrl =>
-      ServerAddress.resolve(host, port: port, allowInsecurePublic: true)
-          .baseUrl;
+  String? get baseUrl => ServerAddress.resolve(
+    host,
+    port: port,
+    allowInsecurePublic: true,
+  ).baseUrl;
 
   @override
   bool operator ==(Object other) =>

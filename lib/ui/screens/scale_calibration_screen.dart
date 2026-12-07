@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/errors/app_exception.dart';
@@ -9,11 +10,15 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models/hardware_config.dart';
 import '../../data/models/scale_calibration.dart';
+import '../../l10n/l10n.dart';
 import '../../services/hardware/scale_calibration.dart';
 import '../../services/hardware/scale_service.dart';
 import '../../state/hardware_state.dart';
 import '../widgets/buttons.dart';
+import '../widgets/fit_translated_text.dart';
 import '../widgets/numeric_keypad.dart';
+import '../widgets/pill_field.dart';
+import 'calibration_check_screen.dart';
 
 /// 秤校正精靈 (規格 §5.3,硬體設定 → 秤校正),研究人員操作。
 ///
@@ -60,15 +65,21 @@ class ScaleCalibrationScreen extends StatefulWidget {
 }
 
 enum _Step {
-  zero('歸零'),
-  weights('砝碼'),
-  result('結果'),
-  repeatability('重複性'),
-  drift('漂移'),
-  save('儲存');
+  zero,
+  weights,
+  result,
+  repeatability,
+  drift,
+  save;
 
-  const _Step(this.label);
-  final String label;
+  String get label => switch (this) {
+    _Step.zero => tr('歸零'),
+    _Step.weights => tr('砝碼'),
+    _Step.result => tr('結果'),
+    _Step.repeatability => tr('重複性'),
+    _Step.drift => tr('漂移'),
+    _Step.save => tr('儲存'),
+  };
 }
 
 class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
@@ -107,10 +118,14 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
   Duration _driftElapsed = Duration.zero;
   bool _driftRunning = false;
 
+  /// 做校正的人 (可不填),寫進校正紀錄;預填上次的名字。
+  late final TextEditingController _operator;
+
   @override
   void initState() {
     super.initState();
     _state = context.read<HardwareState>();
+    _operator = TextEditingController(text: _state.lastOperator);
     _scale = _state.scale;
     _noDataTimer = Timer(widget.noDataWarningAfter, () {
       if (mounted && _latest == null) setState(() => _noData = true);
@@ -127,6 +142,7 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
   void dispose() {
     _driftTimer?.cancel();
     _noDataTimer?.cancel();
+    _operator.dispose();
     // 不等關閉完成:序列埠沒有資料時 cancel 可能一直不返回。
     unawaited(_sub?.cancel());
     unawaited(_live.close());
@@ -232,7 +248,7 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
         toleranceCounts: _toleranceCounts,
       );
       if (v == null && mounted) {
-        setState(() => _error = '讀數不穩定:請確認砝碼放穩、沒有碰到秤盤,再按一次「記錄」');
+        setState(() => _error = tr('讀數不穩定:請確認砝碼放穩、沒有碰到秤盤,再按一次「記錄」'));
       }
       return v;
     } on Object catch (e) {
@@ -338,11 +354,14 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
     });
     try {
       final cal = _buildCalibration();
-      await _state.saveScaleCalibration(cal);
-      messenger.showSnackBar(const SnackBar(content: Text('秤校正已儲存')));
+      await _state.saveScaleCalibration(cal, operator: _operator.text);
+      messenger.showSnackBar(SnackBar(content: Text(tr('秤校正已儲存'))));
       navigator.pop(cal);
     } on Object catch (e) {
-      if (mounted) setState(() => _error = '儲存失敗:${_state.errorMessage(e)}');
+      if (mounted) {
+        final message = _state.errorMessage(e);
+        setState(() => _error = tr('儲存失敗:{error}', {'error': message}));
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -354,17 +373,17 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
       final ok = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('放棄這次秤校正?'),
-          content: const Text('已記錄的讀數不會儲存,秤會繼續用原本的校正。'),
+          title: Text(tr('放棄這次秤校正?')),
+          content: Text(tr('已記錄的讀數不會儲存,秤會繼續用原本的校正。')),
           actions: [
             TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('繼續校正'),
+              child: Text(tr('繼續校正')),
             ),
             FilledButton(
               key: const Key('cal-discard'),
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('放棄'),
+              child: Text(tr('放棄')),
             ),
           ],
         ),
@@ -390,13 +409,15 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
           ),
           Positioned(
             left: 118,
+            width: 156,
             top: 26,
-            child: Text(
-              '秤校正',
-              style: AppText.size(
-                38,
-                color: AppColors.navy,
-              ).copyWith(letterSpacing: 4),
+            child: fitTranslatedText(
+              Text(
+                tr('秤校正'),
+                style: AppText.size(38, color: AppColors.navy).copyWith(
+                  letterSpacing: L10n.current == AppLanguage.zhTW ? 4 : 0,
+                ),
+              ),
             ),
           ),
           Positioned(
@@ -435,8 +456,14 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
             children: [
               Row(
                 children: [
-                  Text('即時讀數', style: AppText.size(20, color: AppColors.navy)),
-                  const Spacer(),
+                  Expanded(
+                    child: fitTranslatedText(
+                      Text(
+                        tr('即時讀數'),
+                        style: AppText.size(20, color: AppColors.navy),
+                      ),
+                    ),
+                  ),
                   if (_latest != null)
                     Icon(
                       _liveStable
@@ -463,7 +490,10 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
                   style: AppText.size(18, color: AppColors.orangeText),
                 )
               else if (_latest == null)
-                Text('等待秤回應…', style: AppText.size(22, color: AppColors.navy))
+                Text(
+                  tr('等待秤回應…'),
+                  style: AppText.size(22, color: AppColors.navy),
+                )
               else ...[
                 FittedBox(
                   fit: BoxFit.scaleDown,
@@ -474,13 +504,13 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
                   ),
                 ),
                 Text(
-                  '原始值 ${_latest!.toStringAsFixed(0)}',
+                  tr('原始值 {counts}', {'counts': _latest!.toStringAsFixed(0)}),
                   key: const Key('cal-live-raw'),
                   style: AppText.size(20, color: Colors.black87),
                 ),
                 if (grams == null)
                   Text(
-                    '尚未校正,只顯示原始值',
+                    tr('尚未校正,只顯示原始值'),
                     style: AppText.size(16, color: Colors.black54),
                   ),
               ],
@@ -515,34 +545,47 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
     final s = _scale.settings;
     if (s.kind == ScaleKind.serial &&
         s.baudRate != ScaleSettings.defaultBaudRate) {
-      return '沒有收到 RAW 讀數。ESP32 + HX711 韌體使用 ${ScaleSettings.defaultBaudRate} 鮑率,'
-          '目前設定為 ${s.baudRate},請回硬體設定修改後再校正。';
+      return tr(
+        '沒有收到 RAW 讀數。ESP32 + HX711 韌體使用 {expected} 鮑率,目前設定為 {baud},請回硬體設定修改後再校正。',
+        {'expected': ScaleSettings.defaultBaudRate, 'baud': s.baudRate},
+      );
     }
-    return '沒有收到讀數,請確認秤的 USB 已接上、裝置路徑正確。';
+    return tr('沒有收到讀數,請確認秤的 USB 已接上、裝置路徑正確。');
   }
 
   String get _instruction => switch (_step) {
-    _Step.zero => '1. 清空秤盤 (只留底墊),不要碰觸秤,按「記錄空秤」。',
+    _Step.zero => tr('1. 清空秤盤 (只留底墊),不要碰觸秤,按「記錄空秤」。'),
     _Step.weights =>
       _captured.length >= _targets.length
-          ? '所有砝碼都量好了,拿下砝碼後按「下一步」看結果。'
-          : '2. 把 ${_g(_targets[_captured.length])} 砝碼放在秤盤中央'
-                '(第 ${_captured.length % _repeats + 1} / $_repeats 次),'
-                '放穩後按「記錄」。\n每次記錄後拿下再放上。',
-    _Step.result => '3. 檢查每點殘差與 R²;最大殘差超過 2 g 建議重做。',
+          ? tr('所有砝碼都量好了,拿下砝碼後按「下一步」看結果。')
+          : tr(
+              '2. 把 {weight} 砝碼放在秤盤中央(第 {n} / {total} 次),放穩後按「記錄」。\n每次記錄後拿下再放上。',
+              {
+                'weight': _g(_targets[_captured.length]),
+                'n': _captured.length % _repeats + 1,
+                'total': _repeats,
+              },
+            ),
+    _Step.result => tr('3. 檢查每點殘差與 R²;最大殘差超過 2 g 建議重做。'),
     _Step.repeatability =>
       _repeatCounts.length >= widget.repeatabilityCount
-          ? '重複性量完了,拿下砝碼後按「下一步」。'
+          ? tr('重複性量完了,拿下砝碼後按「下一步」。')
           : _awaitingRemoval
-          ? '請拿下砝碼 (讀數回到接近 0 會自動繼續)。'
-          : '4. 放上 ${_g(widget.repeatabilityWeightG)} 砝碼'
-                '(第 ${_repeatCounts.length + 1} / ${widget.repeatabilityCount} 次),'
-                '放穩後按「記錄」。',
-    _Step.drift =>
-      '5. (選做) 放上 ${_g(widget.driftWeightG)} 砝碼,按「開始」,'
-          '${widget.driftDuration.inMinutes} 分鐘內每 '
-          '${widget.driftSampleEvery.inMinutes} 分鐘記一筆。可中途停止或略過。',
-    _Step.save => '6. 確認結果後按「儲存校正」。之後每天開機只需要歸零。',
+          ? tr('請拿下砝碼 (讀數回到接近 0 會自動繼續)。')
+          : tr('4. 放上 {weight} 砝碼(第 {n} / {total} 次),放穩後按「記錄」。', {
+              'weight': _g(widget.repeatabilityWeightG),
+              'n': _repeatCounts.length + 1,
+              'total': widget.repeatabilityCount,
+            }),
+    _Step.drift => tr(
+      '5. (選做) 放上 {weight} 砝碼,按「開始」,{total} 分鐘內每 {every} 分鐘記一筆。可中途停止或略過。',
+      {
+        'weight': _g(widget.driftWeightG),
+        'total': widget.driftDuration.inMinutes,
+        'every': widget.driftSampleEvery.inMinutes,
+      },
+    ),
+    _Step.save => tr('6. 確認結果後按「儲存校正」。之後每天開機只需要歸零。'),
   };
 
   List<Widget> _leftActions() {
@@ -560,7 +603,7 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
       case _Step.zero:
         return [
           big(
-            _zeroCounts == null ? '記錄空秤' : '重新記錄空秤',
+            _zeroCounts == null ? tr('記錄空秤') : tr('重新記錄空秤'),
             _recordZero,
             key: const Key('cal-record'),
           ),
@@ -568,7 +611,7 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
       case _Step.weights:
         return [
           big(
-            '記錄',
+            tr('記錄'),
             _captured.length < _targets.length ? _recordWeight : null,
             key: const Key('cal-record'),
           ),
@@ -579,7 +622,7 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
           return [
             PrimaryButton(
               key: const Key('cal-removed'),
-              label: '已拿下',
+              label: tr('已拿下'),
               width: 290,
               height: 84,
               fontSize: 32,
@@ -589,14 +632,18 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
           ];
         }
         return [
-          big('記錄', done ? null : _recordRepeat, key: const Key('cal-record')),
+          big(
+            tr('記錄'),
+            done ? null : _recordRepeat,
+            key: const Key('cal-record'),
+          ),
         ];
       case _Step.drift:
         return [
           if (_driftRunning)
             PrimaryButton(
               key: const Key('cal-drift-stop'),
-              label: '停止',
+              label: tr('停止'),
               width: 290,
               height: 84,
               fontSize: 32,
@@ -605,7 +652,7 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
             )
           else
             big(
-              _driftCounts.isEmpty ? '開始' : '重新開始',
+              _driftCounts.isEmpty ? tr('開始') : tr('重新開始'),
               _startDrift,
               key: const Key('cal-drift-start'),
             ),
@@ -641,37 +688,37 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
   Widget _navigation() {
     final (String label, VoidCallback? onNext, String? skip) = switch (_step) {
       _Step.zero => (
-        '下一步',
+        tr('下一步'),
         _zeroCounts == null ? null : () => _goTo(_Step.weights),
         null,
       ),
       _Step.weights => (
-        '下一步',
+        tr('下一步'),
         _captured.length >= _targets.length && _targets.isNotEmpty
             ? () => _goTo(_Step.result)
             : null,
         null,
       ),
       _Step.result => (
-        '下一步',
+        tr('下一步'),
         _fit == null ? null : () => _goTo(_Step.repeatability),
         null,
       ),
       _Step.repeatability => (
-        '下一步',
+        tr('下一步'),
         _repeatCounts.length >= widget.repeatabilityCount
             ? () => _goTo(_Step.drift)
             : null,
-        '略過',
+        tr('略過'),
       ),
       _Step.drift => (
-        '下一步',
+        tr('下一步'),
         !_driftRunning && _driftCounts.length >= 2
             ? () => _goTo(_Step.save)
             : null,
-        _driftRunning ? null : '略過',
+        _driftRunning ? null : tr('略過'),
       ),
-      _Step.save => ('儲存校正', _saving ? null : _save, null),
+      _Step.save => (tr('儲存校正'), _saving ? null : _save, null),
     };
     final isSave = _step == _Step.save;
     return Row(
@@ -679,7 +726,7 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
         if (_step != _Step.zero)
           PrimaryButton(
             key: const Key('cal-prev'),
-            label: '上一步',
+            label: tr('上一步'),
             width: 150,
             height: 60,
             fontSize: 26,
@@ -730,20 +777,21 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
   Widget _zeroView() => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      _Title('空秤歸零'),
+      _Title(tr('空秤歸零')),
       const SizedBox(height: 8),
       Text(
         _zeroCounts == null
-            ? '尚未記錄'
-            : '空秤原始值:${_zeroCounts!.toStringAsFixed(0)}',
+            ? tr('尚未記錄')
+            : tr('空秤原始值:{counts}', {'counts': _zeroCounts!.toStringAsFixed(0)}),
         key: const Key('cal-zero-value'),
         style: AppText.size(28, color: AppColors.navy),
       ),
       const SizedBox(height: 12),
       Text(
-        '每次「記錄」會等讀數連續 ${widget.stableWindow} 筆都在 '
-        '±${widget.stableToleranceG.toStringAsFixed(1)} g 內,取平均值。\n'
-        '相機與秤開機需暖機 15 分鐘再校正。',
+        tr('每次「記錄」會等讀數連續 {n} 筆都在 ±{tol} g 內,取平均值。\n相機與秤開機需暖機 15 分鐘再校正。', {
+          'n': widget.stableWindow,
+          'tol': widget.stableToleranceG.toStringAsFixed(1),
+        }),
         style: AppText.size(18, color: Colors.black87),
       ),
     ],
@@ -757,7 +805,7 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
       children: [
         Row(
           children: [
-            _Title('砝碼'),
+            _Title(tr('砝碼')),
             const SizedBox(width: 12),
             Expanded(
               child: Wrap(
@@ -783,7 +831,7 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
                     ActionChip(
                       key: const Key('cal-add-weight'),
                       avatar: const Icon(Icons.add, color: AppColors.navy),
-                      label: Text('新增', style: AppText.size(18)),
+                      label: Text(tr('新增'), style: AppText.size(18)),
                       onPressed: _addWeight,
                     ),
                 ],
@@ -794,7 +842,7 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
         const SizedBox(height: 6),
         Row(
           children: [
-            Text('每個砝碼', style: AppText.size(20, color: AppColors.navy)),
+            Text(tr('每個砝碼'), style: AppText.size(20, color: AppColors.navy)),
             IconButton(
               key: const Key('cal-repeats-minus'),
               iconSize: 34,
@@ -804,7 +852,7 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
               icon: const Icon(Icons.remove_circle_outline),
             ),
             Text(
-              '$_repeats 次',
+              tr('{n} 次', {'n': _repeats}),
               key: const Key('cal-repeats'),
               style: AppText.size(22, color: AppColors.navy),
             ),
@@ -824,19 +872,19 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
                     ? null
                     : () => setState(() => _captured.removeLast()),
                 icon: const Icon(Icons.undo_rounded),
-                label: Text('刪除上一筆', style: AppText.size(18)),
+                label: Text(tr('刪除上一筆'), style: AppText.size(18)),
               ),
               TextButton.icon(
                 key: const Key('cal-clear'),
                 onPressed: _recording ? null : () => setState(_captured.clear),
                 icon: const Icon(Icons.restart_alt_rounded),
-                label: Text('全部重來', style: AppText.size(18)),
+                label: Text(tr('全部重來'), style: AppText.size(18)),
               ),
             ],
           ],
         ),
         Text(
-          '進度 $next / ${_targets.length}',
+          tr('進度 {done} / {total}', {'done': next, 'total': _targets.length}),
           key: const Key('cal-progress'),
           style: AppText.size(18, color: Colors.black54),
         ),
@@ -844,7 +892,10 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
         Expanded(
           child: SingleChildScrollView(
             child: _Table(
-              header: ['砝碼', for (var r = 0; r < _repeats; r++) '第 ${r + 1} 次'],
+              header: [
+                tr('砝碼'),
+                for (var r = 0; r < _repeats; r++) tr('第 {n} 次', {'n': r + 1}),
+              ],
               rows: [
                 for (var wi = 0; wi < _weights.length; wi++)
                   [
@@ -854,7 +905,7 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
                         final i when i < next => _captured[i].toStringAsFixed(
                           0,
                         ),
-                        final i when i == next => '▶ 放上',
+                        final i when i == next => tr('▶ 放上'),
                         _ => '—',
                       },
                   ],
@@ -874,7 +925,7 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _Title('無法計算'),
+          _Title(tr('無法計算')),
           Text(
             _fitError ?? '',
             key: const Key('cal-fit-error'),
@@ -892,14 +943,14 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
           runSpacing: 4,
           children: [
             _Stat(
-              '斜率',
+              tr('斜率'),
               '${fit.slopeGPerCount.toStringAsExponential(5)} g/count',
               key: const Key('cal-slope'),
             ),
-            _Stat('偏移', '${fit.offsetCounts.toStringAsFixed(1)} counts'),
+            _Stat(tr('偏移'), '${fit.offsetCounts.toStringAsFixed(1)} counts'),
             _Stat('R²', fit.r2.toStringAsFixed(6), key: const Key('cal-r2')),
             _Stat(
-              '最大殘差',
+              tr('最大殘差'),
               '${fit.maxAbsResidualG.toStringAsFixed(2)} g',
               key: const Key('cal-max-residual'),
             ),
@@ -908,16 +959,20 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
         if (fit.exceedsResidualLimit)
           _Warning(
             key: const Key('cal-residual-warning'),
-            text:
-                '最大殘差 ${fit.maxAbsResidualG.toStringAsFixed(2)} g 超過 '
-                '${ScaleCalibrationMath.maxResidualWarningG.toStringAsFixed(0)} g:'
-                '請確認砝碼放在中央、秤盤水平沒有碰到東西,建議回上一步重量。',
+            text: tr(
+              '最大殘差 {max} g 超過 {limit} g:請確認砝碼放在中央、秤盤水平沒有碰到東西,建議回上一步重量。',
+              {
+                'max': fit.maxAbsResidualG.toStringAsFixed(2),
+                'limit': ScaleCalibrationMath.maxResidualWarningG
+                    .toStringAsFixed(0),
+              },
+            ),
           ),
         const SizedBox(height: 6),
         Expanded(
           child: SingleChildScrollView(
             child: _Table(
-              header: const ['砝碼', '原始值', '換算', '殘差'],
+              header: [tr('砝碼'), tr('原始值'), tr('換算'), tr('殘差')],
               rows: [
                 for (var i = 0; i < points.length; i++)
                   [
@@ -946,7 +1001,11 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
       children: [
         Row(
           children: [
-            Expanded(child: _Title('重複性 ${_g(widget.repeatabilityWeightG)}')),
+            Expanded(
+              child: _Title(
+                tr('重複性 {weight}', {'weight': _g(widget.repeatabilityWeightG)}),
+              ),
+            ),
             Text(
               '${grams.length} / ${widget.repeatabilityCount}',
               key: const Key('cal-repeat-progress'),
@@ -966,13 +1025,13 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
         const SizedBox(height: 12),
         if (std != null)
           _Stat(
-            '標準差',
+            tr('標準差'),
             '${std.toStringAsFixed(3)} g',
             key: const Key('cal-repeat-std'),
           ),
         if (grams.length >= 2)
           _Stat(
-            '最大 − 最小',
+            tr('最大 − 最小'),
             '${ScaleCalibrationMath.drift(grams).toStringAsFixed(2)} g',
           ),
       ],
@@ -987,7 +1046,11 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
       children: [
         Row(
           children: [
-            Expanded(child: _Title('漂移 ${_g(widget.driftWeightG)} (選做)')),
+            Expanded(
+              child: _Title(
+                tr('漂移 {weight} (選做)', {'weight': _g(widget.driftWeightG)}),
+              ),
+            ),
             Text(
               '${_mmss(_driftElapsed)} / ${_mmss(total)}',
               key: const Key('cal-drift-elapsed'),
@@ -1009,15 +1072,15 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
           spacing: 18,
           runSpacing: 4,
           children: [
-            _Stat('筆數', '${grams.length}'),
+            _Stat(tr('筆數'), '${grams.length}'),
             if (grams.isNotEmpty)
               _Stat(
-                '目前變化',
+                tr('目前變化'),
                 '${(grams.last - grams.first).toStringAsFixed(2)} g',
               ),
             if (_driftG != null)
               _Stat(
-                '最大變化',
+                tr('最大變化'),
                 '${_driftG!.toStringAsFixed(2)} g',
                 key: const Key('cal-drift-max'),
               ),
@@ -1032,7 +1095,9 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
               children: [
                 for (var i = 0; i < grams.length; i++)
                   _Cell(
-                    '${i * widget.driftSampleEvery.inMinutes} 分',
+                    tr('{min} 分', {
+                      'min': i * widget.driftSampleEvery.inMinutes,
+                    }),
                     '${grams[i].toStringAsFixed(1)} g',
                   ),
               ],
@@ -1047,30 +1112,61 @@ class _ScaleCalibrationScreenState extends State<ScaleCalibrationScreen> {
     final fit = _fit!;
     final std = _repeatabilityStd;
     final drift = _driftG;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _Title('校正結果'),
-        const SizedBox(height: 8),
-        _SummaryLine(
-          '斜率',
-          '${fit.slopeGPerCount.toStringAsExponential(6)} g/count',
-        ),
-        _SummaryLine('偏移', '${fit.offsetCounts.toStringAsFixed(1)} counts'),
-        _SummaryLine('R²', fit.r2.toStringAsFixed(6)),
-        _SummaryLine('最大殘差', '${fit.maxAbsResidualG.toStringAsFixed(2)} g'),
-        _SummaryLine('量測點', '${_points.length} 點 (含空秤)'),
-        _SummaryLine(
-          '重複性',
-          std == null ? '未量' : '標準差 ${std.toStringAsFixed(3)} g',
-        ),
-        _SummaryLine(
-          '漂移',
-          drift == null ? '未量' : '最大變化 ${drift.toStringAsFixed(2)} g',
-        ),
-        if (fit.exceedsResidualLimit)
-          const _Warning(text: '最大殘差超過 2 g,仍可儲存,但建議重做校正。'),
-      ],
+    return SingleChildScrollView(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(child: _Title(tr('校正結果'))),
+              Text(tr('操作人員'), style: AppText.size(20, color: Colors.black54)),
+              const SizedBox(width: 8),
+              PillField(
+                fieldKey: const Key('cal-operator'),
+                controller: _operator,
+                width: 260,
+                height: 44,
+                fontSize: 22,
+                hint: tr('可不填'),
+                inputFormatters: [
+                  LengthLimitingTextInputFormatter(
+                    CalibrationCheckScreen.maxOperatorLength,
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _SummaryLine(
+            tr('斜率'),
+            '${fit.slopeGPerCount.toStringAsExponential(6)} g/count',
+          ),
+          _SummaryLine(
+            tr('偏移'),
+            '${fit.offsetCounts.toStringAsFixed(1)} counts',
+          ),
+          _SummaryLine('R²', fit.r2.toStringAsFixed(6)),
+          _SummaryLine(
+            tr('最大殘差'),
+            '${fit.maxAbsResidualG.toStringAsFixed(2)} g',
+          ),
+          _SummaryLine(tr('量測點'), tr('{n} 點 (含空秤)', {'n': _points.length})),
+          _SummaryLine(
+            tr('重複性'),
+            std == null
+                ? tr('未量')
+                : tr('標準差 {std} g', {'std': std.toStringAsFixed(3)}),
+          ),
+          _SummaryLine(
+            tr('漂移'),
+            drift == null
+                ? tr('未量')
+                : tr('最大變化 {g} g', {'g': drift.toStringAsFixed(2)}),
+          ),
+          if (fit.exceedsResidualLimit)
+            _Warning(text: tr('最大殘差超過 2 g,仍可儲存,但建議重做校正。')),
+        ],
+      ),
     );
   }
 
@@ -1179,8 +1275,13 @@ class _SummaryLine extends StatelessWidget {
     child: Row(
       children: [
         SizedBox(
-          width: 120,
-          child: Text(label, style: AppText.size(20, color: Colors.black54)),
+          width: L10n.current == AppLanguage.zhTW ? 120 : 190,
+          child: Padding(
+            padding: EdgeInsets.only(
+              right: L10n.current == AppLanguage.zhTW ? 0 : 8,
+            ),
+            child: Text(label, style: AppText.size(20, color: Colors.black54)),
+          ),
         ),
         Expanded(
           child: Text(value, style: AppText.size(22, color: AppColors.navy)),
@@ -1273,12 +1374,15 @@ class _Table extends StatelessWidget {
             color: index != null && (highlight?.call(index, c) ?? false)
                 ? AppColors.ticketYellow
                 : null,
-            child: Text(
-              cells[c],
-              style: AppText.size(
-                index == null ? 18 : 19,
-                color: AppColors.navy,
+            child: fitTranslatedText(
+              Text(
+                cells[c],
+                style: AppText.size(
+                  index == null ? 18 : 19,
+                  color: AppColors.navy,
+                ),
               ),
+              alignment: Alignment.center,
             ),
           ),
       ],

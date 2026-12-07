@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import '../../data/models/image_quality.dart';
+import '../../l10n/l10n.dart';
 import '../../services/hardware/hardware_service.dart';
 import '../../state/record_state.dart';
 import '../widgets/app_assets.dart';
@@ -84,14 +85,32 @@ Future<T> _withProgress<T>(
 }
 
 /// 「拍照與秤重中」提示。
+///
+/// 有秤時拍照會先等秤穩定才按快門 (實驗流程 6-4.2、U3.1),等待與拍攝都在同一次
+/// [RecordState.capture] 裡,所以提示把兩件事一起說:手離開餐盤、不要動餐盒。
 class CaptureProgressDialog extends StatelessWidget {
   const CaptureProgressDialog({super.key, this.method = CaptureMethod.camera});
 
   final CaptureMethod method;
 
+  /// 有秤時按下快門後的提示 (等秤穩定)。
+  static String get waitingForScale => tr('等待秤穩定…手請離開餐盤');
+
+  /// [waitingForScale] 下面的第二行。
+  static String get waitingForScaleDetail => tr('穩定後自動拍攝,請勿移動餐盒');
+
+  /// 沒有秤、直接拍的提示。
+  static String get shooting => tr('拍攝中,請勿移動餐盒…');
+
   @override
   Widget build(BuildContext context) {
     final scale = context.select<RecordState, bool>((s) => s.scaleEnabled);
+    final (title, detail) = switch ((method, scale)) {
+      (CaptureMethod.file, true) => (tr('選擇圖片與秤重中…'), null),
+      (CaptureMethod.file, false) => (tr('請選擇圖片檔案…'), null),
+      (CaptureMethod.camera, true) => (waitingForScale, waitingForScaleDetail),
+      (CaptureMethod.camera, false) => (shooting, null),
+    };
     return Dialog(
       key: const Key('capture-progress'),
       backgroundColor: Colors.white,
@@ -109,12 +128,27 @@ class CaptureProgressDialog extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 28),
-            Text(switch ((method, scale)) {
-              (CaptureMethod.file, true) => '選擇圖片與秤重中…',
-              (CaptureMethod.file, false) => '請選擇圖片檔案…',
-              (CaptureMethod.camera, true) => '拍照與秤重中,請勿移動餐盒…',
-              (CaptureMethod.camera, false) => '拍照中,請勿移動餐盒…',
-            }, style: AppText.size(32, color: AppColors.navy)),
+            Flexible(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    key: const Key('capture-status'),
+                    style: AppText.size(32, color: AppColors.navy),
+                  ),
+                  if (detail != null) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      detail,
+                      key: const Key('capture-status-detail'),
+                      style: AppText.size(24, color: AppColors.ticketText),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ],
         ),
       ),
@@ -148,7 +182,7 @@ class QualityWarningDialog extends StatelessWidget {
                   const SizedBox(width: 20),
                   Expanded(
                     child: Text(
-                      '照片品質不佳',
+                      tr('照片品質不佳'),
                       key: const Key('quality-warning'),
                       style: AppText.size(38, color: AppColors.orangeText),
                     ),
@@ -182,7 +216,7 @@ class QualityWarningDialog extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 4),
                   child: Text(
-                    '秤上幾乎沒有重量,請確認餐盒已放在秤面上',
+                    tr('秤上幾乎沒有重量,請確認餐盒已放在秤面上'),
                     style: AppText.size(24, color: AppColors.orangeText),
                   ),
                 ),
@@ -192,7 +226,7 @@ class QualityWarningDialog extends StatelessWidget {
                 children: [
                   PrimaryButton(
                     key: const Key('quality-cancel'),
-                    label: '取消',
+                    label: tr('取消'),
                     width: 130,
                     height: 64,
                     fontSize: 26,
@@ -203,7 +237,7 @@ class QualityWarningDialog extends StatelessWidget {
                   const SizedBox(width: 12),
                   PrimaryButton(
                     key: const Key('quality-keep'),
-                    label: '仍要使用',
+                    label: tr('仍要使用'),
                     width: 170,
                     height: 64,
                     fontSize: 26,
@@ -214,7 +248,7 @@ class QualityWarningDialog extends StatelessWidget {
                   const SizedBox(width: 12),
                   PrimaryButton(
                     key: const Key('quality-retake'),
-                    label: '重拍',
+                    label: tr('重拍'),
                     width: 170,
                     height: 64,
                     fontSize: 28,

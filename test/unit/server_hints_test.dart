@@ -135,10 +135,8 @@ void main() {
         state.defaultMealFor(slot('T2'), patientId: 'P1')!.mealId,
         'L-general',
       );
-      expect(
-        state.defaultMealFor(slot('T3'), patientId: 'P1')!.mealId,
-        'D-soft',
-      );
+      expect(state.mealsFor(slot('T3'), patientId: 'P1'), isEmpty);
+      expect(state.defaultMealFor(slot('T3'), patientId: 'P1'), isNull);
     });
 
     test('never defaults to a dish from another slot', () {

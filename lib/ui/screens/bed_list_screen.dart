@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../../data/models/bed_data.dart';
 import '../../data/models/room_data.dart';
+import '../../l10n/l10n.dart';
 import '../../state/record_state.dart';
 import '../widgets/buttons.dart';
 import '../widgets/page_background.dart';
@@ -49,7 +50,7 @@ class BedListScreen extends StatelessWidget {
                 Image.asset(color.faceMascot, width: 90),
                 const SizedBox(width: 30),
                 SpeechBubble(
-                  text: _isCapture ? '要幫誰紀錄呢?' : '要查看誰的紀錄呢?',
+                  text: _isCapture ? tr('要幫誰紀錄呢?') : tr('要查看誰的紀錄呢?'),
                   color: color.text,
                   width: _isCapture ? 355 : 415,
                   height: 88,
@@ -65,7 +66,7 @@ class BedListScreen extends StatelessWidget {
             child: beds.isEmpty
                 ? Center(
                     child: Text(
-                      '此病房沒有床位資料',
+                      tr('此病房沒有床位資料'),
                       style: TextStyle(fontSize: 28, color: color.text),
                     ),
                   )
@@ -81,7 +82,7 @@ class BedListScreen extends StatelessWidget {
                             label: bed.bedName,
                             subtitle: bed.hasPatient
                                 ? bed.patientName ?? bed.patientId
-                                : '空床',
+                                : tr('空床'),
                             fontSize: 52,
                             color: color,
                             // 拍攝時必須有病患;查看紀錄則不限制。

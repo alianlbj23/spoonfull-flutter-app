@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import '../../core/errors/app_exception.dart';
 import '../../data/models/scale_calibration.dart';
+import '../../l10n/l10n.dart';
 
 /// 最小平方法的結果:`公克 = (counts − offset) × slope`。
 class ScaleFit {
@@ -48,10 +49,10 @@ abstract final class ScaleCalibrationMath {
   ///
   /// 少於兩點、原始值或砝碼全部相同、或有非有限值時丟 [AppException]。
   static ScaleFit fit(List<ScaleCalibrationPoint> points) {
-    if (points.length < 2) _fail('校正點不足,至少需要兩個不同的砝碼重量');
+    if (points.length < 2) _fail(tr('校正點不足,至少需要兩個不同的砝碼重量'));
     for (final p in points) {
       if (!p.rawCounts.isFinite || !p.referenceG.isFinite) {
-        _fail('校正點含有無效數值');
+        _fail(tr('校正點含有無效數值'));
       }
     }
     final n = points.length;
@@ -66,10 +67,10 @@ abstract final class ScaleCalibrationMath {
       sxy += dx * dy;
       syy += dy * dy;
     }
-    if (sxx == 0) _fail('所有原始讀數都相同,請確認秤有接好、砝碼有放上');
-    if (syy == 0) _fail('至少需要兩個不同的砝碼重量');
+    if (sxx == 0) _fail(tr('所有原始讀數都相同,請確認秤有接好、砝碼有放上'));
+    if (syy == 0) _fail(tr('至少需要兩個不同的砝碼重量'));
     final b = sxy / sxx;
-    if (b == 0 || !b.isFinite) _fail('讀數與砝碼重量無關,無法校正');
+    if (b == 0 || !b.isFinite) _fail(tr('讀數與砝碼重量無關,無法校正'));
     final a = meanY - b * meanX;
     final residuals = <double>[];
     var ssRes = 0.0;
@@ -88,7 +89,7 @@ abstract final class ScaleCalibrationMath {
 
   /// 樣本標準差 (n − 1),重複性用。
   static double sampleStd(List<double> values) {
-    if (values.length < 2) _fail('至少需要兩筆讀數才能計算標準差');
+    if (values.length < 2) _fail(tr('至少需要兩筆讀數才能計算標準差'));
     final mean = values.reduce((a, b) => a + b) / values.length;
     var ss = 0.0;
     for (final v in values) {
@@ -99,7 +100,7 @@ abstract final class ScaleCalibrationMath {
 
   /// 漂移:整段期間的最大變化量 (最大 − 最小)。
   static double drift(List<double> values) {
-    if (values.isEmpty) _fail('沒有漂移讀數');
+    if (values.isEmpty) _fail(tr('沒有漂移讀數'));
     return values.reduce(math.max) - values.reduce(math.min);
   }
 

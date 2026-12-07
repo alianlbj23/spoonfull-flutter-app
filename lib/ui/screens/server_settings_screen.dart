@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../../config/app_config.dart';
@@ -7,9 +6,12 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/time_utils.dart';
 import '../../data/models/device_config.dart';
+import '../../l10n/date_format.dart';
+import '../../l10n/l10n.dart';
 import '../../state/device_state.dart';
 import '../../state/sync_state.dart';
 import '../widgets/buttons.dart';
+import '../widgets/fit_translated_text.dart';
 import '../widgets/numeric_keypad.dart';
 import '../widgets/pill_field.dart';
 import 'device_pairing_screen.dart';
@@ -97,7 +99,9 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
       await device.saveServerSettings(_settings);
     } on Object catch (e) {
       messenger.showSnackBar(
-        SnackBar(content: Text('儲存失敗:${device.errorMessage(e)}')),
+        SnackBar(
+          content: Text(tr('儲存失敗:{error}', {'error': device.errorMessage(e)})),
+        ),
       );
       return;
     } finally {
@@ -114,15 +118,20 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
       );
       return;
     }
-    messenger.showSnackBar(const SnackBar(content: Text('設定已儲存')));
+    messenger.showSnackBar(SnackBar(content: Text(tr('設定已儲存'))));
     if (!widget.embedded) navigator.maybePop();
   }
 
   Widget _label(String text, bool error) => Padding(
     padding: const EdgeInsets.only(left: 12, bottom: 6),
-    child: Text(
-      error ? '*$text' : text,
-      style: AppText.size(40, color: error ? AppColors.error : AppColors.navy),
+    child: fitTranslatedText(
+      Text(
+        error ? '*$text' : text,
+        style: AppText.size(
+          40,
+          color: error ? AppColors.error : AppColors.navy,
+        ),
+      ),
     ),
   );
 
@@ -145,7 +154,7 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
               top: 16,
               child: IconButton.filledTonal(
                 key: const Key('system-status'),
-                tooltip: '系統狀態',
+                tooltip: tr('系統狀態'),
                 iconSize: 36,
                 onPressed: () => showDialog<void>(
                   context: context,
@@ -156,11 +165,12 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
             ),
           Positioned(
             left: left,
+            right: 86,
             top: 24,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _label('伺服器位址', hostErr),
+                _label(tr('伺服器位址'), hostErr),
                 PillField(
                   fieldKey: const Key('field-host'),
                   controller: _host,
@@ -169,16 +179,16 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
                   hint: 'https://foodintakesystem.com',
                 ),
                 _ResolvedAddress(settings: _settings, showErrors: _showErrors),
-                _label('埠 (選填)', portErr),
+                _label(tr('埠 (選填)'), portErr),
                 PillField(
                   fieldKey: const Key('field-port'),
                   value: _port,
                   error: portErr,
-                  hint: '預設 443 / 80',
+                  hint: tr('預設 443 / 80'),
                   onTap: _editPort,
                 ),
                 const SizedBox(height: 22),
-                _label('場域', placeErr),
+                _label(tr('場域'), placeErr),
                 PillField(
                   fieldKey: const Key('field-place'),
                   controller: _place,
@@ -217,7 +227,7 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
             top: 485,
             child: PrimaryButton(
               key: const Key('save-settings'),
-              label: '儲存設定',
+              label: tr('儲存設定'),
               loading: _saving,
               onPressed: _save,
             ),
@@ -227,7 +237,7 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
             top: 485,
             child: PrimaryButton(
               key: const Key('hardware-settings'),
-              label: '硬體設定',
+              label: tr('硬體設定'),
               width: 220,
               fontSize: 36,
               background: AppColors.periwinkle,
@@ -258,7 +268,7 @@ class _ResolvedAddress extends StatelessWidget {
     final String text;
     final Color color;
     if (empty) {
-      text = '可輸入完整網址,例如 https://foodintakesystem.com';
+      text = tr('可輸入完整網址,例如 https://foodintakesystem.com');
       color = AppColors.navy.withValues(alpha: 0.6);
     } else if (address.error != null) {
       // 打字中不要一直顯示紅字;按過儲存或格式已可判斷 (http 公開網址) 才顯示。
@@ -267,7 +277,7 @@ class _ResolvedAddress extends StatelessWidget {
           ? AppColors.error
           : AppColors.navy.withValues(alpha: 0.6);
     } else {
-      text = '將連線到 ${address.baseUrl}';
+      text = tr('將連線到 {url}', {'url': address.baseUrl});
       color = AppColors.navy;
     }
     return Padding(
@@ -295,15 +305,26 @@ class SystemStatusDialog extends StatelessWidget {
     final device = context.watch<DeviceState>();
     final sync = context.watch<SyncState>();
     final lastSync = sync.lastSync == null
-        ? '尚未同步'
-        : DateFormat('yyyy/MM/dd HH:mm').format(fromUnix(sync.lastSync!));
+        ? tr('尚未同步')
+        : formatAppDateTime(fromUnix(sync.lastSync!));
     final style = AppText.size(24, color: AppColors.navy);
 
     Widget row(String k, String v, {Color? color}) => Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
+        crossAxisAlignment: L10n.current == AppLanguage.zhTW
+            ? CrossAxisAlignment.center
+            : CrossAxisAlignment.start,
         children: [
-          SizedBox(width: 170, child: Text(k, style: style)),
+          SizedBox(
+            width: L10n.current == AppLanguage.zhTW ? 170 : 210,
+            child: Padding(
+              padding: EdgeInsets.only(
+                right: L10n.current == AppLanguage.zhTW ? 0 : 12,
+              ),
+              child: Text(k, style: style),
+            ),
+          ),
           Expanded(
             child: Text(
               v,
@@ -316,64 +337,69 @@ class SystemStatusDialog extends StatelessWidget {
 
     return AlertDialog(
       backgroundColor: Colors.white,
-      title: Text('系統狀態', style: AppText.size(34, color: AppColors.navy)),
+      scrollable: true,
+      title: Text(tr('系統狀態'), style: AppText.size(34, color: AppColors.navy)),
       content: SizedBox(
         width: 620,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             row(
-              '版本',
+              tr('版本'),
               AppConfig.buildNumber > 0
                   ? 'build ${AppConfig.buildNumber}'
-                  : '開發版 (不會自動更新)',
+                  : tr('開發版 (不會自動更新)'),
             ),
-            row('設備 ID', device.config.deviceId),
+            row(tr('設備 ID'), device.config.deviceId),
             row(
-              '設備名稱',
+              tr('設備名稱'),
               device.config.deviceName.isEmpty
-                  ? '(由管理員在網頁設定)'
+                  ? tr('(由管理員在網頁設定)')
                   : device.config.deviceName,
             ),
             if (device.config.serverDeviceId case final id?)
-              row('伺服器編號', '$id'),
+              row(tr('伺服器編號'), '$id'),
             row(
-              '配對狀態',
-              device.isPaired ? '已配對' : '未配對',
+              tr('配對狀態'),
+              device.isPaired ? tr('已配對') : tr('未配對'),
               color: device.isPaired ? AppColors.success : AppColors.error,
             ),
             row(
-              '網路',
-              sync.isOnline ? '在線' : '離線',
+              tr('網路'),
+              sync.isOnline ? tr('在線') : tr('離線'),
               color: sync.isOnline ? AppColors.success : AppColors.error,
             ),
             row(
-              '伺服器',
-              device.serverReachable ? '可連線' : '無法連線',
+              tr('伺服器'),
+              device.serverReachable ? tr('可連線') : tr('無法連線'),
               color: device.serverReachable
                   ? AppColors.success
                   : AppColors.error,
             ),
-            row('伺服器網址', device.serverSettings.baseUrl ?? '未設定'),
+            row(tr('伺服器網址'), device.serverSettings.baseUrl ?? tr('未設定')),
             if (device.serverSettings.baseUrl?.startsWith('http://') ?? false)
-              row('連線加密', '未加密 (http),資料以明文傳輸', color: AppColors.orangeText),
+              row(
+                tr('連線加密'),
+                tr('未加密 (http),資料以明文傳輸'),
+                color: AppColors.orangeText,
+              ),
             if (device.clockSkewWarning != null)
               row(
-                '機台時間',
+                tr('機台時間'),
                 device.clockSkewWarning!,
                 color: AppColors.orangeText,
               ),
             if (device.serverHealth?.legacy ?? false)
-              row('伺服器版本', '舊版 (沒有健康檢查 API)'),
-            row('最後同步', lastSync),
-            row('待上傳', '${sync.pendingCount} 筆'),
+              row(tr('伺服器版本'), tr('舊版 (沒有健康檢查 API)')),
+            row(tr('最後同步'), lastSync),
+            row(tr('待上傳'), tr('{n} 筆', {'n': sync.pendingCount})),
             row(
-              '上傳失敗',
-              '${sync.failedCount} 筆',
+              tr('上傳失敗'),
+              tr('{n} 筆', {'n': sync.failedCount}),
               color: sync.failedCount > 0 ? AppColors.error : null,
             ),
             if (sync.lastError != null)
-              row('最近錯誤', sync.lastError!, color: AppColors.error),
+              row(tr('最近錯誤'), sync.lastError!, color: AppColors.error),
           ],
         ),
       ),
@@ -382,22 +408,22 @@ class SystemStatusDialog extends StatelessWidget {
         TextButton.icon(
           key: const Key('action-clear-cache'),
           icon: const Icon(Icons.delete_sweep_outlined),
-          label: const Text('清除本機快取'),
+          label: Text(tr('清除本機快取')),
           style: TextButton.styleFrom(foregroundColor: AppColors.error),
           onPressed: () async {
             final ok = await showDialog<bool>(
               context: context,
               builder: (ctx) => AlertDialog(
-                title: const Text('清除本機快取?'),
-                content: const Text('將刪除病房、床位與膳食快取資料 (不會刪除未上傳的紀錄)。'),
+                title: Text(tr('清除本機快取?')),
+                content: Text(tr('將刪除病房、床位與膳食快取資料 (不會刪除未上傳的紀錄)。')),
                 actions: [
                   TextButton(
                     onPressed: () => Navigator.pop(ctx, false),
-                    child: const Text('取消'),
+                    child: Text(tr('取消')),
                   ),
                   FilledButton(
                     onPressed: () => Navigator.pop(ctx, true),
-                    child: const Text('清除'),
+                    child: Text(tr('清除')),
                   ),
                 ],
               ),
@@ -408,7 +434,7 @@ class SystemStatusDialog extends StatelessWidget {
         TextButton.icon(
           key: const Key('action-repair'),
           icon: const Icon(Icons.link_off_rounded),
-          label: const Text('重新配對'),
+          label: Text(tr('重新配對')),
           onPressed: () async {
             final navigator = Navigator.of(context);
             await device.unpair();
@@ -426,7 +452,7 @@ class SystemStatusDialog extends StatelessWidget {
                   ),
                 )
               : const Icon(Icons.refresh_rounded),
-          label: const Text('重新整理資料'),
+          label: Text(tr('重新整理資料')),
           onPressed: sync.isSyncing
               ? null
               : () {

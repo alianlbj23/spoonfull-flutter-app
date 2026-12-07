@@ -69,4 +69,64 @@ void main() {
       reason: '沒有換行的垃圾不能無限累積',
     );
   });
+
+  group('aruco message', () {
+    ArucoMarkers? aruco(String json) =>
+        ArucoMarkers.tryParse(utf8.encode(json));
+
+    test('parses the bridge payload', () {
+      // deploy/realsense_bridge.py:json.dumps({"ids": ids, "count": len(ids)})
+      final all = aruco('{"ids": [0, 1, 2, 3], "count": 4}')!;
+      expect(all.ids, [0, 1, 2, 3]);
+      expect(all.allVisible, isTrue);
+      expect(all.missing, isEmpty);
+
+      final some = aruco('{"ids":[1,3],"count":2}')!;
+      expect(some.visible, [1, 3]);
+      expect(some.missing, [0, 2]);
+      expect(some.allVisible, isFalse);
+
+      final none = aruco('{"ids": [], "count": 0}')!;
+      expect(none.visible, isEmpty);
+      expect(none.missing, [0, 1, 2, 3]);
+    });
+
+    test('ids outside 0-3 do not count as required markers', () {
+      final m = aruco('{"ids": [0, 2, 7, 49], "count": 4}')!;
+      expect(m.ids, [0, 2, 7, 49]);
+      expect(m.visible, [0, 2]);
+      expect(m.missing, [1, 3]);
+      expect(aruco('{"ids": [4, 5, 6, 7], "count": 4}')!.allVisible, isFalse);
+    });
+
+    test('ids are de-duplicated and sorted; count is not trusted', () {
+      final m = aruco('{"ids": [3, 1, 3, 0], "count": 99}')!;
+      expect(m.ids, [0, 1, 3]);
+      expect(m.missing, [2]);
+      expect(m, ArucoMarkers([0, 1, 3]));
+      expect(m, isNot(ArucoMarkers([0, 1, 2])));
+      // 沒有 count 也可以
+      expect(aruco('{"ids": [0, 1, 2, 3]}')!.allVisible, isTrue);
+    });
+
+    test('malformed payloads give null', () {
+      for (final bad in [
+        '',
+        'not json',
+        '{"ids": [0, 1',
+        '[0, 1, 2, 3]',
+        '4',
+        'null',
+        '{"count": 4}',
+        '{"ids": null, "count": 0}',
+        '{"ids": "0,1,2,3", "count": 4}',
+        '{"ids": [0, "1", 2], "count": 3}',
+        '{"ids": [0, 1.5], "count": 2}',
+        '{"ids": [0, null], "count": 2}',
+      ]) {
+        expect(aruco(bad), isNull, reason: bad);
+      }
+      expect(ArucoMarkers.tryParse([0xff, 0xfe, 0x7b]), isNull);
+    });
+  });
 }

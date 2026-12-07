@@ -8,6 +8,9 @@ import 'package:spoonfull_flutter_app/core/errors/app_exception.dart';
 import 'package:spoonfull_flutter_app/data/api/api_client.dart';
 import 'package:spoonfull_flutter_app/data/api/api_repository.dart';
 import 'package:spoonfull_flutter_app/data/models/api_models.dart';
+import 'package:spoonfull_flutter_app/services/hardware/capture_meta.dart';
+
+import '../helpers/bridge_fixture.dart';
 
 ApiClient _client(
   MockClientHandler handler, {
@@ -26,6 +29,61 @@ http.Response _json(Object body, int status) => http.Response(
   status,
   headers: {'content-type': 'application/json; charset=utf-8'},
 );
+
+/// multipart 的一個檔案欄位。
+class _FilePart {
+  _FilePart(this.fileName, this.contentType, this.bytes);
+  final String fileName;
+  final String contentType;
+  final List<int> bytes;
+}
+
+/// 把送出的 multipart/form-data 拆成文字欄位與檔案欄位。
+class _Multipart {
+  _Multipart(this.fields, this.files);
+
+  final Map<String, String> fields;
+  final Map<String, _FilePart> files;
+
+  /// 所有欄位名稱 (文字 + 檔案)。
+  Set<String> get names => {...fields.keys, ...files.keys};
+
+  static _Multipart parse(http.Request req) {
+    final type = req.headers['content-type']!;
+    expect(type, startsWith('multipart/form-data'));
+    final boundary = RegExp(r'boundary=(.+)$').firstMatch(type)!.group(1)!;
+    // 檔案內容不是 UTF-8:用 latin1 一個 byte 對一個字元,切完再轉回來。
+    final text = latin1.decode(req.bodyBytes);
+    final fields = <String, String>{};
+    final files = <String, _FilePart>{};
+    for (final raw in text.split('--$boundary').skip(1)) {
+      if (raw.startsWith('--')) break;
+      final split = raw.indexOf('\r\n\r\n');
+      final head = raw.substring(0, split).toLowerCase();
+      // 內容後面跟著 \r\n (下一個 boundary 之前)。
+      final content = raw.substring(split + 4, raw.length - 2);
+      final rawHead = raw.substring(0, split);
+      final name = RegExp(r'name="([^"]*)"').firstMatch(rawHead)!.group(1)!;
+      final fileName = RegExp(r'filename="([^"]*)"').firstMatch(rawHead);
+      expect(
+        fields.containsKey(name) || files.containsKey(name),
+        isFalse,
+        reason: 'duplicate part $name',
+      );
+      if (fileName == null) {
+        fields[name] = utf8.decode(latin1.encode(content));
+      } else {
+        final ct = RegExp(r'content-type: *([^\r\n;]+)').firstMatch(head);
+        files[name] = _FilePart(
+          fileName.group(1)!,
+          ct?.group(1)?.trim() ?? '',
+          latin1.encode(content),
+        );
+      }
+    }
+    return _Multipart(fields, files);
+  }
+}
 
 void main() {
   test('adds bearer token and parses rooms', () async {
@@ -68,18 +126,26 @@ void main() {
     setUp(() => tmp = Directory.systemTemp.createTempSync('spoonfull_up'));
     tearDown(() => tmp.deleteSync(recursive: true));
 
-    MealRecordUpload upload({String? depth, String? meta}) => MealRecordUpload(
-      imagePath: '${tmp.path}/a.jpg',
+    MealRecordUpload upload({
+      String image = 'a.jpg',
+      String? mealId = 'M1',
+      String phase = 'before',
+      String? depth,
+      String? meta,
+      Map<String, Object?>? edgeResult,
+    }) => MealRecordUpload(
+      imagePath: '${tmp.path}/$image',
       bedId: 'B1',
       patientId: 'P1',
-      mealId: 'M1',
+      mealId: mealId,
       mealTimeSlot: 'T1',
-      beforeAfter: 'before',
+      beforeAfter: phase,
       captureTime: 1,
       deviceId: 'D',
       clientRecordId: 'c1',
       depthPath: depth,
       depthMetaPath: meta,
+      edgeResult: edgeResult,
     );
 
     http.Response ok(http.Request req) => _json({
@@ -87,10 +153,8 @@ void main() {
       'data': {'record_id': '7', 'ai_status': 'pending'},
     }, 200);
 
-    test('sends depth PNG and depth_meta alongside the image', () async {
-      File('${tmp.path}/a.jpg').writeAsBytesSync([0xFF, 0xD8, 1, 2]);
-      File('${tmp.path}/a_depth.png').writeAsBytesSync([0x89, 0x50, 3, 4]);
-      File('${tmp.path}/a_depth.json').writeAsStringSync('{"fx": 1.5}');
+    /// 送出一筆,回傳拆開的 multipart。
+    Future<_Multipart> send(MealRecordUpload u) async {
       late http.Request captured;
       final repo = HttpApiRepository(
         _client((req) async {
@@ -98,42 +162,212 @@ void main() {
           return ok(req);
         }),
       );
-      final result = await repo.uploadMealRecord(
-        upload(
-          depth: '${tmp.path}/a_depth.png',
-          meta: '${tmp.path}/a_depth.json',
+      final result = await repo.uploadMealRecord(u);
+      expect(result.recordId, '7');
+      expect(captured.method, 'POST');
+      expect(captured.url.path, '/api/machine/records/');
+      return _Multipart.parse(captured);
+    }
+
+    test(
+      'fallback and restored queue uploads leave meal_id out entirely',
+      () async {
+        File('${tmp.path}/a.jpg').writeAsBytesSync([0xFF, 0xD8, 1, 2]);
+        for (final phase in ['before', 'after']) {
+          final queued = upload(phase: phase, mealId: null).toJson();
+          expect(queued.containsKey('meal_id'), isFalse);
+          final body = await send(MealRecordUpload.fromJson(queued));
+          expect(body.fields.containsKey('meal_id'), isFalse);
+          expect(body.fields['before_after'], phase);
+          expect(body.fields['client_record_id'], 'c1');
+          expect(body.files.containsKey('image'), isTrue);
+        }
+        expect((await send(upload())).fields['meal_id'], 'M1');
+      },
+    );
+
+    test(
+      'adds the optional response fields without changing pending success',
+      () {
+        final result = MealRecordResult.fromJson({
+          'record_id': 72,
+          'meal_id': null,
+          'menu_status': 'pending',
+          'before_record_id': 71,
+          'depth_status': 'ok',
+          'duplicate': true,
+        });
+        expect(result.recordId, '72');
+        expect(result.mealId, isNull);
+        expect(result.menuStatus, 'pending');
+        expect(result.beforeRecordId, '71');
+        expect(result.depthStatus, 'ok');
+        expect(result.duplicate, isTrue);
+      },
+    );
+
+    test('sends depth file and capture_meta text field with the PNG', () async {
+      const colorBytes = [0x89, 0x50, 0x4E, 0x47, 1, 2, 0xFF, 0x00];
+      const depthBytes = [0x89, 0x50, 0x4E, 0x47, 3, 4, 0x0D, 0x0A, 0xFE];
+      final metaText = jsonEncode(
+        CaptureMeta.fromBridge(
+          bridgeMetaFixture(),
+          appVersion: '1.0.7',
+          scale: const {'stable': true, 'samples': 5, 'std_g': 0.3},
         ),
       );
-      expect(result.recordId, '7');
-      // 檔案內容不是 UTF-8,用 latin1 看 multipart 文字部分。
-      final body = latin1.decode(captured.bodyBytes);
-      expect(
-        captured.headers['content-type'],
-        startsWith('multipart/form-data'),
+      File('${tmp.path}/a.png').writeAsBytesSync(colorBytes);
+      File('${tmp.path}/a_depth.png').writeAsBytesSync(depthBytes);
+      File('${tmp.path}/a_depth.json').writeAsStringSync(metaText);
+
+      final body = await send(
+        upload(
+          image: 'a.png',
+          depth: '${tmp.path}/a_depth.png',
+          meta: '${tmp.path}/a_depth.json',
+          edgeResult: const {'weight_source': 'scale', 'depth_attached': true},
+        ),
       );
-      expect(body, contains('name="image"; filename="a.jpg"'));
-      expect(body, contains('name="depth"; filename="a_depth.png"'));
-      expect(body, contains('content-type: image/png'));
-      expect(body, contains('name="depth_meta"'));
-      expect(body, contains('{"fx": 1.5}'));
-      expect(body, contains('name="client_record_id"'));
+
+      // 檔案欄位只有 image 與 depth,都是 PNG 原檔。
+      expect(body.files.keys.toSet(), {'image', 'depth'});
+      final image = body.files['image']!;
+      expect(image.fileName, 'a.png');
+      expect(image.contentType, 'image/png');
+      expect(image.bytes, colorBytes);
+      final depth = body.files['depth']!;
+      expect(depth.fileName, 'a_depth.png');
+      expect(depth.contentType, 'image/png');
+      expect(depth.bytes, depthBytes);
+
+      // capture_meta 是文字欄位 (不是檔案),內容就是 meta 檔原文。
+      expect(body.fields['capture_meta'], metaText);
+      expect(
+        (jsonDecode(body.fields['capture_meta']!) as Map)['schema_version'],
+        '1.0',
+      );
+      // 舊欄位 depth_meta 不再送。
+      expect(body.names, isNot(contains('depth_meta')));
+      expect(body.fields.keys.toSet(), {
+        'bed_id',
+        'patient_id',
+        'meal_id',
+        'meal_time_slot',
+        'before_after',
+        'capture_time',
+        'device_id',
+        'client_record_id',
+        'edge_result',
+        'capture_meta',
+      });
+      expect(body.fields['client_record_id'], 'c1');
+      expect(jsonDecode(body.fields['edge_result']!), {
+        'weight_source': 'scale',
+        'depth_attached': true,
+      });
     });
 
-    test('uploads RGB only when there is no depth', () async {
+    test('JPEG photo keeps its own content type', () async {
       File('${tmp.path}/a.jpg').writeAsBytesSync([0xFF, 0xD8, 1, 2]);
-      late http.Request captured;
+      final body = await send(upload());
+      expect(body.files['image']!.contentType, 'image/jpeg');
+      expect(body.files['image']!.fileName, 'a.jpg');
+    });
+
+    /// 只送 RGB:沒有 depth 檔案欄位,也沒有 capture_meta / depth_meta。
+    void expectRgbOnly(_Multipart body) {
+      expect(body.files.keys.toSet(), {'image'});
+      expect(body.names, isNot(contains('depth')));
+      expect(body.names, isNot(contains('capture_meta')));
+      expect(body.names, isNot(contains('depth_meta')));
+    }
+
+    Future<void> expectRefused(MealRecordUpload u) async {
+      var sent = false;
       final repo = HttpApiRepository(
         _client((req) async {
-          captured = req;
+          sent = true;
           return ok(req);
         }),
       );
-      await repo.uploadMealRecord(upload(depth: '${tmp.path}/missing.png'));
-      final body = latin1.decode(captured.bodyBytes);
-      expect(body, contains('name="image"'));
-      expect(body, isNot(contains('name="depth"')));
-      expect(body, isNot(contains('depth_meta')));
+      await expectLater(
+        repo.uploadMealRecord(u),
+        throwsA(
+          isA<AppException>()
+              .having((e) => e.code, 'code', 'DEPTH_MISSING')
+              .having((e) => e.type, 'type', AppErrorType.localValidation),
+        ),
+      );
+      expect(sent, isFalse, reason: '沒有深度的照片不送出');
+    }
+
+    test('uploads RGB only when the record never had depth', () async {
+      File('${tmp.path}/a.jpg').writeAsBytesSync([0xFF, 0xD8, 1, 2]);
+      expectRgbOnly(await send(upload()));
     });
+
+    test('a record whose depth is unusable is not uploaded', () async {
+      File('${tmp.path}/a.jpg').writeAsBytesSync([0xFF, 0xD8, 1, 2]);
+      final depthPath = '${tmp.path}/a_depth.png';
+      final metaPath = '${tmp.path}/a_depth.json';
+      // 深度檔不見了
+      await expectRefused(
+        upload(
+          depth: '${tmp.path}/missing.png',
+          meta: '${tmp.path}/missing.json',
+        ),
+      );
+      File(depthPath).writeAsBytesSync([0x89, 0x50, 3, 4]);
+      // meta 檔不見
+      await expectRefused(upload(depth: depthPath, meta: metaPath));
+      // 沒給 meta 路徑
+      await expectRefused(upload(depth: depthPath));
+      // meta 壞掉
+      File(metaPath).writeAsStringSync('{"schema_version": ');
+      await expectRefused(upload(depth: depthPath, meta: metaPath));
+      // 不是物件 / schema_version 不是字串
+      File(metaPath).writeAsStringSync('[1, 2]');
+      await expectRefused(upload(depth: depthPath, meta: metaPath));
+      File(metaPath).writeAsStringSync('{"schema_version": 1}');
+      await expectRefused(upload(depth: depthPath, meta: metaPath));
+    });
+
+    test(
+      'queued upload with an old-format meta file is not uploaded',
+      () async {
+        // 舊版 App 留在離線佇列裡的項目:深度已對齊到彩色、單位 mm,meta 沒有
+        // schema_version。不能當成原始深度送出,整筆不送、要重拍。
+        File('${tmp.path}/a.jpg').writeAsBytesSync([0xFF, 0xD8, 1, 2]);
+        File('${tmp.path}/a_depth.png').writeAsBytesSync([0x89, 0x50, 3, 4]);
+        File('${tmp.path}/a_depth.json').writeAsStringSync(
+          jsonEncode({
+            'serial': '123456789012',
+            'width': 1280,
+            'height': 720,
+            'depth_unit_m': 0.001,
+            'aligned_to': 'color',
+            'fx': 908.3,
+            'stats': {'center_median_mm': 575},
+          }),
+        );
+        final queued = MealRecordUpload.fromJson({
+          'bed_id': 'B1',
+          'patient_id': 'P1',
+          'meal_id': 'M1',
+          'meal_time_slot': 'T1',
+          'before_after': 'after',
+          'capture_time': 5,
+          'device_id': 'D',
+          'local_id': 'old-1',
+          'weight_g': 388.4,
+          'edge_result': {'weight_source': 'scale', 'depth_attached': true},
+          'image_path': '${tmp.path}/a.jpg',
+          'depth_path': '${tmp.path}/a_depth.png',
+          'depth_meta_path': '${tmp.path}/a_depth.json',
+        });
+        await expectRefused(queued);
+      },
+    );
 
     test('missing photo is a non-retryable local error', () async {
       final repo = HttpApiRepository(_client((req) async => ok(req)));
@@ -143,6 +377,216 @@ void main() {
           isA<AppException>().having((e) => e.code, 'code', 'IMAGE_MISSING'),
         ),
       );
+    });
+  });
+
+  group('calibration upload', () {
+    late Directory tmp;
+    late String metaText;
+    const colorBytes = [0x89, 0x50, 0x4E, 0x47, 9, 8, 7];
+    const depthBytes = [0x89, 0x50, 0x4E, 0x47, 6, 5, 0xFF, 0x00, 4];
+
+    setUp(() {
+      tmp = Directory.systemTemp.createTempSync('spoonfull_cal');
+      metaText = jsonEncode(
+        CaptureMeta.fromBridge(
+          bridgeMetaFixture(frames: 30),
+          appVersion: '1.0.7',
+        ),
+      );
+      File('${tmp.path}/c.png').writeAsBytesSync(colorBytes);
+      File('${tmp.path}/c_depth.png').writeAsBytesSync(depthBytes);
+      File('${tmp.path}/c_depth.json').writeAsStringSync(metaText);
+    });
+    tearDown(() => tmp.deleteSync(recursive: true));
+
+    CalibrationUpload upload({
+      CalibrationKind kind = CalibrationKind.calibration,
+    }) => CalibrationUpload(
+      kind: kind,
+      imagePath: '${tmp.path}/c.png',
+      depthPath: '${tmp.path}/c_depth.png',
+      captureMetaPath: '${tmp.path}/c_depth.json',
+      deviceId: 'DEV-9',
+      captureTime: 1794794531,
+      clientRecordId: 'cal-uuid-1',
+    );
+
+    test('posts kind, ids, capture_meta, image and depth', () async {
+      late http.Request captured;
+      final repo = HttpApiRepository(
+        _client((req) async {
+          captured = req;
+          return _json({
+            'success': true,
+            'data': {
+              'calibration_id': 31,
+              'status': 'ok',
+              'reason': null,
+              'stats': {'inlier_ratio': 0.97, 'rms_mm': 0.6, 'tilt_deg': 1.8},
+            },
+          }, 200);
+        }),
+      );
+      final result = await repo.uploadCalibration(upload());
+
+      expect(captured.method, 'POST');
+      expect(captured.url.path, '/api/machine/calibrations/');
+      expect(captured.headers['Authorization'], 'Bearer tok-123');
+      final body = _Multipart.parse(captured);
+      expect(body.fields, {
+        'kind': 'calibration',
+        'device_id': 'DEV-9',
+        'capture_time': '1794794531',
+        'client_record_id': 'cal-uuid-1',
+        'capture_meta': metaText,
+      });
+      expect(body.files.keys.toSet(), {'image', 'depth'});
+      expect(body.files['image']!.fileName, 'c.png');
+      expect(body.files['image']!.contentType, 'image/png');
+      expect(body.files['image']!.bytes, colorBytes);
+      expect(body.files['depth']!.fileName, 'c_depth.png');
+      expect(body.files['depth']!.contentType, 'image/png');
+      expect(body.files['depth']!.bytes, depthBytes);
+      // 沒有住民、沒有菜。
+      for (final f in ['bed_id', 'patient_id', 'meal_id', 'weight_g']) {
+        expect(body.names, isNot(contains(f)), reason: f);
+      }
+
+      expect(result.ok, isTrue);
+      expect(result.status, 'ok');
+      expect(result.calibrationId, '31');
+      expect(result.reason, isNull);
+      expect(result.stats, {
+        'inlier_ratio': 0.97,
+        'rms_mm': 0.6,
+        'tilt_deg': 1.8,
+      });
+    });
+
+    test('daily_check kind and a failed result with reason / stats', () async {
+      late http.Request captured;
+      final repo = HttpApiRepository(
+        _client((req) async {
+          captured = req;
+          return _json({
+            'success': true,
+            'data': {
+              'calibration_id': 'CAL-32',
+              'status': 'failed',
+              'reason': 'marker_shift',
+              'stats': {'marker_shift_mm': 4.2, 'plate_height_median_mm': 0.3},
+            },
+          }, 200);
+        }),
+      );
+      final result = await repo.uploadCalibration(
+        upload(kind: CalibrationKind.dailyCheck),
+      );
+      expect(_Multipart.parse(captured).fields['kind'], 'daily_check');
+      // 不合格是結果,不是例外。
+      expect(result.ok, isFalse);
+      expect(result.status, 'failed');
+      expect(result.calibrationId, 'CAL-32');
+      expect(result.reason, 'marker_shift');
+      expect(result.stats['marker_shift_mm'], 4.2);
+    });
+
+    test('result parsing tolerates missing fields', () {
+      final empty = CalibrationResult.fromJson(const {});
+      expect(empty.ok, isFalse, reason: '沒有 status 不能當成合格');
+      expect(empty.status, 'failed');
+      expect(empty.calibrationId, '');
+      expect(empty.reason, isNull);
+      expect(empty.stats, isEmpty);
+
+      final blank = CalibrationResult.fromJson(const {
+        'status': 'ok',
+        'reason': '',
+        'stats': 'n/a',
+      });
+      expect(blank.ok, isTrue);
+      expect(blank.reason, isNull);
+      expect(blank.stats, isEmpty);
+
+      const failed = CalibrationResult(
+        calibrationId: '5',
+        status: 'failed',
+        reason: 'plate_not_empty',
+        stats: {'plate_height_median_mm': 12.5},
+      );
+      final back = CalibrationResult.fromJson(failed.toJson());
+      expect(back.calibrationId, '5');
+      expect(back.status, 'failed');
+      expect(back.reason, 'plate_not_empty');
+      expect(back.stats, failed.stats);
+
+      expect(CalibrationKind.parse('daily_check'), CalibrationKind.dailyCheck);
+      expect(CalibrationKind.parse('calibration'), CalibrationKind.calibration);
+      expect(CalibrationKind.calibration.wire, 'calibration');
+      expect(CalibrationKind.dailyCheck.wire, 'daily_check');
+    });
+
+    test('server errors are thrown as usual', () async {
+      final repo = HttpApiRepository(
+        _client(
+          (req) async => _json({
+            'success': false,
+            'error': {'code': 'INVALID_KIND', 'message': 'bad kind'},
+          }, 400),
+        ),
+      );
+      await expectLater(
+        repo.uploadCalibration(upload()),
+        throwsA(isA<AppException>().having((e) => e.statusCode, 'status', 400)),
+      );
+    });
+
+    test('missing or unusable files fail locally without a request', () async {
+      var requests = 0;
+      final repo = HttpApiRepository(
+        _client((req) async {
+          requests++;
+          return _json({
+            'success': true,
+            'data': {'calibration_id': '1', 'status': 'ok'},
+          }, 200);
+        }),
+      );
+      Future<void> expectIncomplete(String reason) => expectLater(
+        repo.uploadCalibration(upload()),
+        throwsA(
+          isA<AppException>()
+              .having((e) => e.type, 'type', AppErrorType.localValidation)
+              .having((e) => e.code, 'code', 'IMAGE_MISSING'),
+        ),
+        reason: reason,
+      );
+
+      final image = File('${tmp.path}/c.png');
+      final depth = File('${tmp.path}/c_depth.png');
+      final meta = File('${tmp.path}/c_depth.json');
+
+      image.deleteSync();
+      await expectIncomplete('no image');
+      image.writeAsBytesSync(colorBytes);
+
+      depth.deleteSync();
+      await expectIncomplete('no depth');
+      depth.writeAsBytesSync(depthBytes);
+
+      meta.deleteSync();
+      await expectIncomplete('no meta');
+      // bridge 的原始 meta (還沒組成 capture_meta) 不能直接上傳
+      meta.writeAsStringSync(jsonEncode(bridgeMetaFixture()));
+      await expectIncomplete('bridge meta, not capture_meta');
+      meta.writeAsStringSync('not json');
+      await expectIncomplete('bad json');
+
+      expect(requests, 0);
+      meta.writeAsStringSync(metaText);
+      expect((await repo.uploadCalibration(upload())).ok, isTrue);
+      expect(requests, 1);
     });
   });
 

@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import '../../l10n/l10n.dart';
+
 /// 把設定畫面輸入的伺服器位址轉成 BASE_URL。
 ///
 /// 可輸入完整網址 (`https://foodintakesystem.com`、`http://192.168.1.10:8000`)
@@ -14,7 +16,7 @@ class ServerAddress {
   /// 解析後的 BASE_URL (路徑結尾一定有 `/`);格式錯誤時為 null。
   final Uri? uri;
 
-  /// 給使用者看的錯誤 (中文);沒有錯誤時為 null。
+  /// 給使用者看的錯誤 (解析當下的介面語言);沒有錯誤時為 null。
   final String? error;
 
   bool get isValid => uri != null && error == null;
@@ -31,17 +33,17 @@ class ServerAddress {
     bool allowInsecurePublic = false,
   }) {
     final raw = input.trim();
-    if (raw.isEmpty) return const ServerAddress._(null, '請輸入伺服器位址');
+    if (raw.isEmpty) return ServerAddress._(null, tr('請輸入伺服器位址'));
     final m = _scheme.firstMatch(raw);
     final explicitScheme = m?.group(1)?.toLowerCase();
     if (explicitScheme != null &&
         explicitScheme != 'http' &&
         explicitScheme != 'https') {
-      return const ServerAddress._(null, '只支援 http:// 或 https:// 開頭的網址');
+      return ServerAddress._(null, tr('只支援 http:// 或 https:// 開頭的網址'));
     }
     final parsed = Uri.tryParse(explicitScheme == null ? 'http://$raw' : raw);
     if (parsed == null || parsed.host.isEmpty) {
-      return const ServerAddress._(null, '伺服器位址格式錯誤');
+      return ServerAddress._(null, tr('伺服器位址格式錯誤'));
     }
     final private = isPrivateHost(parsed.host);
     final scheme = explicitScheme ?? (private ? 'http' : 'https');
@@ -52,7 +54,7 @@ class ServerAddress {
     } else if (port.trim().isNotEmpty) {
       explicitPort = int.tryParse(port.trim());
       if (explicitPort == null || explicitPort <= 0 || explicitPort > 65535) {
-        return const ServerAddress._(null, '埠需為 1 – 65535 的數字');
+        return ServerAddress._(null, tr('埠需為 1 – 65535 的數字'));
       }
     }
     final path = parsed.path.endsWith('/') ? parsed.path : '${parsed.path}/';
@@ -63,7 +65,7 @@ class ServerAddress {
       path: path,
     );
     if (scheme == 'http' && !private && !allowInsecurePublic) {
-      return ServerAddress._(uri, '公開網址必須使用 https://,http:// 只能用於院內區網位址');
+      return ServerAddress._(uri, tr('公開網址必須使用 https://,http:// 只能用於院內區網位址'));
     }
     return ServerAddress._(uri, null);
   }

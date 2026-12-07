@@ -12,8 +12,10 @@ import '../data/models/device_config.dart';
 import '../data/models/hardware_config.dart';
 import '../data/models/local_meal_record.dart';
 import '../data/models/meal_data.dart';
+import '../data/models/missing_after_mark.dart';
 import '../data/models/offline_queue_item.dart';
 import '../data/models/room_data.dart';
+import '../l10n/l10n.dart';
 
 /// 本機儲存的統一入口:SharedPreferences (配置)、加密儲存 (Token)、SQLite (快取)。
 class LocalStorageService {
@@ -55,6 +57,27 @@ class LocalStorageService {
   HardwareConfig get hardwareConfig => _prefs.readHardwareConfig();
   Future<void> saveHardwareConfig(HardwareConfig c) =>
       _prefs.writeHardwareConfig(c);
+
+  Map<String, Object?> get calibrationStatus => _prefs.readCalibrationStatus();
+  Future<void> saveCalibrationStatus(Map<String, Object?> json) =>
+      _prefs.writeCalibrationStatus(json);
+
+  /// 介面語言 (沒選過是繁體中文)。
+  AppLanguage get language => AppLanguage.parse(_prefs.readLanguage());
+  Future<void> saveLanguage(AppLanguage language) =>
+      _prefs.writeLanguage(language.code);
+
+  String get calibrationOperator => _prefs.readCalibrationOperator();
+  Future<void> saveCalibrationOperator(String name) =>
+      _prefs.writeCalibrationOperator(name);
+
+  Object? get planeReference => _prefs.readPlaneReference();
+  Future<void> savePlaneReference(List<Object?>? markers) =>
+      _prefs.writePlaneReference(markers);
+
+  bool get recalibrationNeeded => _prefs.readRecalibrationNeeded();
+  Future<void> saveRecalibrationNeeded(bool needed) =>
+      _prefs.writeRecalibrationNeeded(needed);
 
   int? lastUpdated(String dataset) => _prefs.lastUpdated(dataset);
   Future<void> setLastUpdated(String dataset, int ts) =>
@@ -289,6 +312,48 @@ class LocalStorageService {
     );
     return (r.first['c'] as int?) ?? 0;
   }
+
+  // ---------------- 缺餐後標記 ----------------
+  Future<void> saveMissingAfterMark(MissingAfterMark m) async {
+    await _db.insert(
+      'missing_after_marks',
+      m.toDb(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    _changed(datasetRecords);
+  }
+
+  Future<void> deleteMissingAfterMark(MissingAfterMark m) async {
+    await _db.delete(
+      'missing_after_marks',
+      where:
+          'patient_id = ? AND meal_id = ? AND meal_time_slot = ? '
+          'AND local_date = ?',
+      whereArgs: [m.patientId, m.mealId, m.mealTimeSlot, m.localDate],
+    );
+    _changed(datasetRecords);
+  }
+
+  /// 某床位 [localDate] (`yyyy-MM-dd`) 當天的缺餐後標記。
+  Future<List<MissingAfterMark>> getMissingAfterMarks(
+    String bedId,
+    String localDate,
+  ) async {
+    final rows = await _db.query(
+      'missing_after_marks',
+      where: 'bed_id = ? AND local_date = ?',
+      whereArgs: [bedId, localDate],
+      orderBy: 'created_at ASC',
+    );
+    return rows.map(MissingAfterMark.fromDb).toList();
+  }
+
+  /// 刪掉 [createdBefore] (unix 秒) 之前標記的缺餐後,回傳刪除的筆數。
+  Future<int> deleteMissingAfterMarksBefore(int createdBefore) => _db.delete(
+    'missing_after_marks',
+    where: 'created_at < ?',
+    whereArgs: [createdBefore],
+  );
 
   // ---------------- 離線佇列 ----------------
   Future<void> saveQueueItem(OfflineQueueItem item) => _db.insert(

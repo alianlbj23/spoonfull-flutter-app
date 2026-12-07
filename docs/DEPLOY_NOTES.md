@@ -52,7 +52,7 @@ python3 deploy/spoonfull.py     # 1 安裝 / 更新機台 (App 已經在 /opt/sp
 
 **資料保存**:已上傳的照片 14 天後自動刪除,紀錄 90 天後刪除;還沒上傳的不會動 (`lib/config/app_constants.dart` 的 `synced*Retention`)。
 
-**上傳驗證 (server 端)**:`FoodIntake` 有 `weight_g`、`client_record_id`、`captured_at`;`edge_result` 有 `quality_check` 與 `depth_attached: true`;收到 `depth` (PNG) 與 `depth_meta` 兩個欄位。離線排隊的紀錄恢復連線後只會有一筆 (去重鍵 `client_record_id`)。
+**上傳驗證 (server 端)**:`FoodIntake` 有 `weight_g`、`client_record_id`、`captured_at`;`edge_result` 有 `quality_check` 與 `depth_attached: true`;收到 `depth` (848×480 16-bit PNG 檔) 與 `capture_meta` (JSON 文字欄位) 兩個欄位。離線排隊的紀錄恢復連線後只會有一筆 (去重鍵 `client_record_id`)。
 
 ## 4. 自動更新
 

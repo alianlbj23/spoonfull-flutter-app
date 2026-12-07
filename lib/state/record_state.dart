@@ -8,6 +8,7 @@ import '../data/models/bed_data.dart';
 import '../data/models/image_quality.dart';
 import '../data/models/local_meal_record.dart';
 import '../data/models/meal_data.dart';
+import '../data/models/missing_after_mark.dart';
 import '../data/models/room_data.dart';
 import '../data/models/weight_reading.dart';
 import '../services/app_services.dart';
@@ -69,6 +70,9 @@ class RecordState extends ChangeNotifier {
 
   /// 是否有設定秤 (確認畫面決定要不要顯示重量面板)。
   bool get scaleEnabled => _services.hardware.scale.enabled;
+
+  /// 秤讀數的來源:真的秤 → `scale`;模擬秤 (秤到貨前的假值) → `dummy`。
+  WeightSource get scaleWeightSource => _services.records.scaleWeightSource;
 
   /// 設定的相機能拍照 (否則只提供「選擇檔案」)。
   bool get cameraAvailable => _services.hardware.cameraAvailable;
@@ -137,36 +141,27 @@ class RecordState extends ChangeNotifier {
   /// server 有標示每份膳食的時段 (`meal_time_slot`);舊版 server 沒有。
   bool get _mealsHaveSlots => meals.any((m) => m.mealTimeSlot != null);
 
-  /// 某時段可選的膳食:server 有標示時段就只列該時段的,指派給 [patientId] 的排前面。
+  /// 列出該時段的專屬與通用菜單，指派給 [patientId] 的排前面。
+  /// 舊版 server 沒有時段欄位時，依該時段的餐別選擇。
   List<MealData> mealsFor(TimeSlot? slot, {String? patientId}) {
-    final list = slot == null || !_mealsHaveSlots
-        ? List<MealData>.of(meals)
-        : meals.where((m) => m.mealTimeSlot == slot.timeSlotId).toList();
-    if (patientId == null) return list;
+    final hasSlots = _mealsHaveSlots;
+    final list = meals.where(
+      (m) =>
+          m.mealId.isNotEmpty &&
+          (slot == null ||
+              (hasSlots
+                  ? m.mealTimeSlot == slot.timeSlotId
+                  : m.mealType == slot.inferredMealType)),
+    );
+    if (patientId == null) return list.toList();
     final assigned = list.where((m) => m.isAssignedTo(patientId));
-    final others = list.where((m) => !m.isAssignedTo(patientId));
-    return [...assigned, ...others];
+    final general = list.where((m) => m.assignedPatientIds.isEmpty);
+    return [...assigned, ...general];
   }
 
-  /// 預設膳食:該時段中指派給 [patientId] 的優先,否則該時段第一筆。
-  /// server 有標示時段時絕不預選別的時段的膳食 (該時段沒有膳食就回 null);
-  /// 舊版 server 依時段推估的餐別挑選。
-  MealData? defaultMealFor(TimeSlot? slot, {String? patientId}) {
-    if (meals.isEmpty) return null;
-    if (slot == null || _mealsHaveSlots) {
-      final list = mealsFor(slot, patientId: patientId);
-      return list.isEmpty ? null : list.first;
-    }
-    final sameType = mealsFor(
-      slot,
-      patientId: patientId,
-    ).where((m) => m.mealType == slot.inferredMealType).toList();
-    if (sameType.isNotEmpty) return sameType.first;
-    return meals.firstWhere(
-      (m) => m.isAssignedTo(patientId),
-      orElse: () => meals.first,
-    );
-  }
+  /// 沒有可用菜單時交由 server 判定。
+  MealData? defaultMealFor(TimeSlot? slot, {String? patientId}) =>
+      mealsFor(slot, patientId: patientId).firstOrNull;
 
   /// 相機能即時預覽:拍照畫面先顯示畫面,按快門才拍。
   bool get previewSupported => _services.records.previewSupported;
@@ -183,7 +178,10 @@ class RecordState extends ChangeNotifier {
     capturing = true;
     notifyListeners();
     try {
-      return await _services.records.capture(method: method, via: via);
+      final result = await _services.records.capture(method: method, via: via);
+      // 每拍一張都看秤盤平面有沒有動 (動過 → 病房列表提醒重做空秤校正)。
+      if (result != null) await _services.calibration.noteMealCapture(result);
+      return result;
     } finally {
       capturing = false;
       notifyListeners();
@@ -197,7 +195,7 @@ class RecordState extends ChangeNotifier {
 
   Future<UploadOutcome> upload({
     required BedData bed,
-    required MealData meal,
+    required MealData? meal,
     required TimeSlot slot,
     required MealPhase phase,
     required String imagePath,
@@ -206,7 +204,10 @@ class RecordState extends ChangeNotifier {
     DateTime? captureTime,
     double? weightG,
     WeightSource weightSource = WeightSource.none,
+    WeightReading? weightReading,
     ImageQualityReport? quality,
+    List<String> noteTags = const [],
+    String? note,
   }) async {
     uploading = true;
     notifyListeners();
@@ -215,7 +216,7 @@ class RecordState extends ChangeNotifier {
         bed: bed,
         roomBeds: bedsFor(bed.roomId),
         meal: meal,
-        meals: meals,
+        meals: mealsFor(slot, patientId: bed.patientId),
         timeSlot: slot,
         phase: phase,
         imagePath: imagePath,
@@ -225,7 +226,10 @@ class RecordState extends ChangeNotifier {
         captureTime: captureTime,
         weightG: weightG,
         weightSource: weightSource,
+        weightReading: weightReading,
         quality: quality,
+        noteTags: noteTags,
+        note: note,
       );
       // 佇列在背景處理:裡面若有其他待傳項目,不該讓使用者等它們全部傳完。
       if (outcome.status == UploadOutcomeStatus.queued) {
@@ -241,6 +245,133 @@ class RecordState extends ChangeNotifier {
 
   Future<List<LocalMealRecord>> recordsFor(String bedId, DateTime day) =>
       _services.records.recordsForBed(bedId, day);
+
+  /// 重拍規則 (實驗流程 6-4.6):餐前只能在餐後拍攝之前重拍。
+  ///
+  /// [records] 裡有同一位住民、同一份膳食、同一個時段、[day] 當天 (機台時間) 的
+  /// 餐後紀錄時回傳 true — 這時不能再拍餐前。不論那筆餐後有沒有上傳成功都算:
+  /// 餐已經吃過,再拍的「餐前」不會是餐前的樣子。
+  static bool beforeBlockedByAfter(
+    Iterable<LocalMealRecord> records, {
+    required String patientId,
+    required String mealId,
+    required String timeSlotId,
+    required DateTime day,
+  }) {
+    for (final r in records) {
+      if (r.beforeAfter != MealPhase.after) continue;
+      if (r.patientId != patientId ||
+          !LocalMealRecord.mealIdsMatch(r.mealId, mealId) ||
+          r.mealTimeSlot != timeSlotId) {
+        continue;
+      }
+      final t = fromUnix(r.captureTime);
+      if (t.year == day.year && t.month == day.month && t.day == day.day) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// [bed] 的住民在 [day] (預設今天) 這一餐是不是已經拍過餐後 → 不能再拍餐前。
+  Future<bool> beforeRetakeBlocked({
+    required BedData bed,
+    required MealData? meal,
+    required TimeSlot slot,
+    DateTime? day,
+  }) async {
+    final patientId = bed.patientId;
+    if (patientId == null) return false;
+    final d = day ?? DateTime.now();
+    return beforeBlockedByAfter(
+      await recordsFor(bed.bedId, d),
+      patientId: patientId,
+      mealId: meal?.mealId ?? '',
+      timeSlotId: slot.timeSlotId,
+      day: d,
+    );
+  }
+
+  /// 「缺餐後」(實驗流程 照服員每餐步驟 8):可以標記的餐 — [records] 裡這位住民
+  /// [day] 當天 (機台時間) 有餐前、還沒有餐後的每一餐,各回傳最新的一筆餐前紀錄
+  /// (每個時段最多一筆)。
+  static List<LocalMealRecord> missingAfterCandidates(
+    Iterable<LocalMealRecord> records, {
+    required String patientId,
+    required DateTime day,
+  }) {
+    bool sameDay(LocalMealRecord r) {
+      final t = fromUnix(r.captureTime);
+      return t.year == day.year && t.month == day.month && t.day == day.day;
+    }
+
+    final today = records
+        .where((r) => r.patientId == patientId && sameDay(r))
+        .toList();
+    final latest = <String, LocalMealRecord>{};
+    for (final r in today) {
+      if (r.beforeAfter != MealPhase.before) continue;
+      final hasAfter = today.any(
+        (a) =>
+            a.beforeAfter == MealPhase.after &&
+            LocalMealRecord.mealIdsMatch(a.mealId, r.mealId) &&
+            a.mealTimeSlot == r.mealTimeSlot,
+      );
+      if (hasAfter) continue;
+      final seen = latest[r.mealTimeSlot];
+      if (seen == null || r.captureTime > seen.captureTime) {
+        latest[r.mealTimeSlot] = r;
+      }
+    }
+    return latest.values.toList();
+  }
+
+  /// [marks] 裡有這一餐的「缺餐後」標記 → 不能拍餐後 (要先取消標記)。
+  static bool afterBlockedByMissingMark(
+    Iterable<MissingAfterMark> marks, {
+    required String patientId,
+    required String mealId,
+    required String timeSlotId,
+    required DateTime day,
+  }) => marks.any(
+    (m) => m.matches(
+      patientId: patientId,
+      mealId: mealId,
+      timeSlotId: timeSlotId,
+      day: day,
+    ),
+  );
+
+  Future<List<MissingAfterMark>> missingAfterMarksFor(
+    String bedId,
+    DateTime day,
+  ) => _services.records.missingAfterMarksForBed(bedId, day);
+
+  /// [bed] 的住民在 [day] (預設今天) 這一餐是不是標記了缺餐後 → 不能拍餐後。
+  Future<bool> afterBlockedByMark({
+    required BedData bed,
+    required MealData? meal,
+    required TimeSlot slot,
+    DateTime? day,
+  }) async {
+    final patientId = bed.patientId;
+    if (patientId == null) return false;
+    final d = day ?? DateTime.now();
+    return afterBlockedByMissingMark(
+      await missingAfterMarksFor(bed.bedId, d),
+      patientId: patientId,
+      mealId: meal?.mealId ?? '',
+      timeSlotId: slot.timeSlotId,
+      day: d,
+    );
+  }
+
+  /// 把 [before] 那一餐標記成缺餐後;沒有餐前或已有餐後時丟出錯誤。
+  Future<MissingAfterMark> markMissingAfter(LocalMealRecord before) =>
+      _services.records.markMissingAfter(before);
+
+  Future<void> unmarkMissingAfter(MissingAfterMark mark) =>
+      _services.records.unmarkMissingAfter(mark);
 
   Future<void> retry(LocalMealRecord record) async {
     await _services.records.retry(

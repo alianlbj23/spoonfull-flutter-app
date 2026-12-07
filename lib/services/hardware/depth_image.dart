@@ -4,8 +4,8 @@ import 'package:image/image.dart' as img;
 
 import '../../config/app_constants.dart';
 
-/// 深度圖 (16-bit 灰階 PNG,單位 mm,0 = 沒有資料) 的基本統計,
-/// 給硬體設定頁的測試拍照顯示,並隨 depth_meta 一起上傳。
+/// 原始深度圖 (16-bit 單通道 PNG,公尺 = 值 × depth scale,0 = 量不到) 的基本統計,
+/// 給硬體設定頁的測試拍照與校正畫面顯示;只是讀數,不改動深度圖。
 class DepthStats {
   const DepthStats({
     required this.width,
@@ -43,9 +43,11 @@ class DepthStats {
       'center=${centerMedianMm}mm)';
 
   /// 解碼 PNG 並統計。純函式,可在背景 isolate 執行;不是深度圖時回 null。
+  /// [unitM]:深度圖一個單位是幾公尺 (meta 的 `depth.depth_scale_m`)。
   static DepthStats? analyze(
     Uint8List pngBytes, {
     double roiFraction = AppConstants.qualityTrayRoiFraction,
+    double unitM = 0.001,
   }) {
     final image = img.decodePng(pngBytes);
     if (image == null || image.width == 0 || image.height == 0) return null;
@@ -82,7 +84,7 @@ class DepthStats {
       width: w,
       height: h,
       validRatio: valid / (w * h),
-      centerMedianMm: median,
+      centerMedianMm: median == null ? null : (median * unitM * 1000).round(),
     );
   }
 }

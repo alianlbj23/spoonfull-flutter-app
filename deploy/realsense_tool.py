@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Intel RealSense D435f 相機維護工具:深度自我校正、RGB 內參校正、校正表備份 / 還原。
+另有「看相機畫面」:只開彩色 + 深度串流,顯示深度圖正中心點的深度 (不校正、不寫入)。
 
 為什麼需要這支程式:機台用 D435f 量食物體積 (工作距離約 25～35 cm,RGB 1280x720、深度 848x480),
 量測準度取決於相機校正。校正是低頻率的維護操作,只由維護人員透過 SSH 手動執行,App 不會呼叫。
 
 用法 (互動選單,不需要記參數):
+  最上層選單:1) 校正  2) 看相機畫面 (顯示正中心點的深度)  0) 離開
   python3 deploy/spoonfull.py → 相機 → 相機校正   (會先問要不要關掉 App,做完再開回來)
   也可以直接 python3 deploy/realsense_tool.py;這時要自己先關掉 App,否則相機會被占用。
 
@@ -2593,6 +2595,146 @@ def _run_guided_steps(input_fn: Callable[[str], str]) -> str:
     return "引導模式結束"
 
 
+# ---------------------------------------------------------------- 看相機畫面
+VIEW_COLOR = (1280, 720)  # 與 realsense_bridge.py 拍攝時相同的解析度
+VIEW_DEPTH = (848, 480)
+VIEW_FPS = (30, 15, 6)  # USB 2 時 30 fps 開不起來,往下試
+VIEW_RANGE_M = 1.0  # 深度圖的色彩對應 0～1 m (機台的工作距離約 40 cm)
+VIEW_WINDOW = 5  # 中心點周圍取 5x5 的中位數:單一像素偶爾會量不到 (0) 或跳動
+
+
+def center_depth(depth, depth_scale: float, window: int = VIEW_WINDOW) -> dict:
+    """深度圖 (uint16,0 = 量不到) → 正中心像素與周圍 window x window 的深度。
+
+    回傳 x、y (中心像素)、pixel_m (中心像素,量不到是 None)、
+    median_m (周圍有效值的中位數,全部量不到是 None)、valid / total (周圍有效像素數 / 總數)。
+    """
+    np = import_np()
+    h, w = depth.shape[:2]
+    cx, cy = w // 2, h // 2
+    r = window // 2
+    patch = depth[max(cy - r, 0):cy + r + 1, max(cx - r, 0):cx + r + 1]
+    valid = patch[patch > 0]
+    raw = int(depth[cy, cx])
+    return {
+        "x": cx, "y": cy,
+        "pixel_m": raw * depth_scale if raw else None,
+        "median_m": float(np.median(valid)) * depth_scale if valid.size else None,
+        "valid": int(valid.size), "total": int(patch.size),
+    }
+
+
+def _mm(v: float | None) -> str:
+    return f"{v * 1000:.1f} mm" if v is not None else "量不到"
+
+
+def center_depth_text(c: dict) -> str:
+    return (f"中心點 ({c['x']}, {c['y']}) 深度 {_mm(c['pixel_m'])}"
+            f"|周圍 {VIEW_WINDOW}x{VIEW_WINDOW} 中位數 {_mm(c['median_m'])} ({c['valid']}/{c['total']} 有效)")
+
+
+def _center_in_color(rs, depth_profile, color_profile, c: dict) -> tuple[int, int] | None:
+    """深度圖中心點對應到彩色影像的像素 (深度沒有對齊彩色,兩個鏡頭相距約 15 mm,位置會差一點)。"""
+    dist = c["pixel_m"] if c["pixel_m"] is not None else c["median_m"]
+    if dist is None:
+        return None
+    try:
+        d_intr = depth_profile.as_video_stream_profile().get_intrinsics()
+        c_intr = color_profile.as_video_stream_profile().get_intrinsics()
+        point = rs.rs2_deproject_pixel_to_point(d_intr, [float(c["x"]), float(c["y"])], dist)
+        point = rs.rs2_transform_point_to_point(depth_profile.get_extrinsics_to(color_profile), point)
+        u, v = rs.rs2_project_point_to_pixel(c_intr, point)
+    except (RuntimeError, AttributeError, TypeError, ValueError):
+        return None
+    if not (0 <= u < c_intr.width and 0 <= v < c_intr.height):
+        return None
+    return int(round(u)), int(round(v))
+
+
+def _draw_cross(cv2, img, x: int, y: int, size: int = 14) -> None:
+    for color, thick in (((0, 0, 0), 4), ((255, 255, 255), 2)):
+        cv2.line(img, (x - size, y), (x + size, y), color, thick)
+        cv2.line(img, (x, y - size), (x, y + size), color, thick)
+
+
+def run_live_view(input_fn: Callable[[str], str] = input) -> str:
+    """單純看相機畫面 (彩色 + 深度),並持續顯示深度圖正中心點的深度。不校正、不寫入任何東西。"""
+    cv2 = import_cv2()
+    np = import_np()
+    cam = open_camera()
+    rs = cam.rs
+    _title("看相機畫面")
+    print(f"相機:{cam.name}  序號 {cam.serial}")
+    print("左邊是彩色影像,右邊是深度圖 (藍 = 近、紅 = 遠、黑 = 量不到),十字是深度圖的正中心。")
+    print("空白鍵 = 把目前的讀數留在終端機上,q = 結束。")
+    last: dict | None = None
+    with open_preview("RealSense 畫面", input_fn) as preview:
+        for i, fps in enumerate(VIEW_FPS):
+            ctx = streaming(cam, [(rs.stream.color, *VIEW_COLOR, rs.format.bgr8, fps),
+                                  (rs.stream.depth, *VIEW_DEPTH, rs.format.z16, fps)])
+            try:
+                pipe, profile = ctx.__enter__()
+                break
+            except ToolError:
+                if i == len(VIEW_FPS) - 1:
+                    raise
+        try:
+            if fps != VIEW_FPS[0]:
+                print(f"注意:{VIEW_FPS[0]} fps 開不起來,改用 {fps} fps (相機可能接在 USB 2 的孔)。")
+            scale = profile.get_device().first_depth_sensor().get_depth_scale()
+            depth_profile = profile.get_stream(rs.stream.depth)
+            color_profile = profile.get_stream(rs.stream.color)
+            with KeyReader() as keys:
+                last_status = 0.0
+                while True:
+                    try:
+                        frames = pipe.wait_for_frames(5000)
+                    except RuntimeError as e:
+                        raise ToolError(f"讀取相機影像失敗:{e}") from e
+                    depth_frame, color_frame = frames.get_depth_frame(), frames.get_color_frame()
+                    if not depth_frame or not color_frame:
+                        continue
+                    depth = np.asanyarray(depth_frame.get_data())
+                    last = center_depth(depth, scale)
+
+                    key = None
+                    if preview.active:
+                        color = np.asanyarray(color_frame.get_data()).copy()
+                        hit = _center_in_color(rs, depth_profile, color_profile, last)
+                        if hit:
+                            _draw_cross(cv2, color, *hit, size=24)
+                        meters = depth.astype(np.float32) * scale
+                        vis = cv2.applyColorMap(
+                            np.clip(meters / VIEW_RANGE_M * 255, 0, 255).astype(np.uint8), cv2.COLORMAP_JET)
+                        vis[depth == 0] = 0
+                        _draw_cross(cv2, vis, last["x"], last["y"])
+                        height = 360
+                        left = cv2.resize(color, (color.shape[1] * height // color.shape[0], height))
+                        right = cv2.resize(vis, (vis.shape[1] * height // vis.shape[0], height),
+                                           interpolation=cv2.INTER_NEAREST)
+                        view = np.hstack([left, right])
+                        shown = last["pixel_m"] if last["pixel_m"] is not None else last["median_m"]
+                        text = f"center {shown * 1000:.1f} mm" if shown is not None else "center --"
+                        for line, y in ((text, 30), ("SPACE = log   q = quit", 58)):
+                            cv2.putText(view, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 4)
+                            cv2.putText(view, line, (10, y), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
+                        key = preview.show(view)
+                    key = keys.get() or key
+
+                    now = time.monotonic()
+                    if key == "capture":
+                        print(f"\r{datetime.now().strftime('%H:%M:%S')}  {center_depth_text(last)}      ")
+                    elif now - last_status > 0.3:
+                        print(f"\r{center_depth_text(last)}      ", end="", flush=True)
+                        last_status = now
+                    if key == "quit":
+                        break
+        finally:
+            ctx.__exit__(None, None, None)
+    print()
+    return f"結束。最後的讀數:{center_depth_text(last)}" if last else "結束 (沒有收到影像)。"
+
+
 # ---------------------------------------------------------------- 主選單
 MENU: list[tuple[str, str, str]] = [
     ("1", "完整校正流程 (引導模式)", "run_guided"),
@@ -2610,14 +2752,59 @@ MENU: list[tuple[str, str, str]] = [
     ("13", "顯示所需材料、標靶下載連結與列印方式", "show_targets"),
     ("14", "從備份還原校正表", "run_restore_backup"),
     ("15", "更新相機韌體 (rs-fw-update)", "run_firmware_update"),
-    ("0", "離開", ""),
+    ("0", "回上一層", ""),
+]
+
+
+TOP_MENU: list[tuple[str, str]] = [
+    ("1", "校正 (深度自我校正、RGB 內參、備份 / 還原、韌體)"),
+    ("2", "看相機畫面 (顯示正中心點的深度)"),
+    ("0", "離開"),
 ]
 
 
 def main_menu(input_fn: Callable[[str], str] = input) -> int:
+    """最上層:校正 / 看相機畫面。"""
+    while True:
+        _title("Spoonfull RealSense 相機維護工具")
+        for key, label in TOP_MENU:
+            print(f"  {key:>2}) {label}")
+        try:
+            choice = input_fn("請選擇:").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if choice == "0":
+            return 0
+        if choice == "1":
+            calibration_menu(input_fn)
+            continue
+        if choice != "2":
+            print(f"無效的選項「{choice}」,請輸入 0～2。")
+            continue
+        try:
+            print(run_live_view(input_fn))
+        except ToolError as e:
+            print(f"\n錯誤:{e}")
+        except KeyboardInterrupt:
+            print("\n已中斷,回到主選單。")
+        except RuntimeError as e:
+            print(f"\n相機操作失敗:{e}")
+            explain_camera_error(e)
+        except Exception:  # noqa: BLE001 - 印出完整錯誤後回到選單,不讓維護工具整個掛掉
+            print("\n發生未預期的錯誤,詳細內容如下 (請回報):", file=sys.stderr)
+            traceback.print_exc()
+        try:
+            input_fn("\n按 Enter 回到主選單…")
+        except (EOFError, KeyboardInterrupt):
+            return 0
+
+
+def calibration_menu(input_fn: Callable[[str], str] = input) -> int:
+    """校正選單 (回傳後回到最上層)。"""
     _print_materials()
     try:
-        ans = input_fn("\n準備好後按 Enter 進入選單;輸入 p 先產生 ChArUco 板 PDF;q 離開:").strip().lower()
+        ans = input_fn("\n準備好後按 Enter 進入校正選單;輸入 p 先產生 ChArUco 板 PDF;q 回上一層:").strip().lower()
     except (EOFError, KeyboardInterrupt):
         print()
         return 0
@@ -2634,7 +2821,7 @@ def main_menu(input_fn: Callable[[str], str] = input) -> int:
             print("\n發生未預期的錯誤,詳細內容如下 (請回報):", file=sys.stderr)
             traceback.print_exc()
     while True:
-        _title("Spoonfull RealSense 相機維護工具")
+        _title("相機校正")
         for key, label, _ in MENU:
             print(f"  {key:>2}) {label}")
         try:
@@ -2653,7 +2840,7 @@ def main_menu(input_fn: Callable[[str], str] = input) -> int:
         except ToolError as e:
             print(f"\n錯誤:{e}")
         except KeyboardInterrupt:
-            print("\n已中斷,回到主選單。")
+            print("\n已中斷,回到校正選單。")
         except RuntimeError as e:
             print(f"\n相機操作失敗:{e}")
             explain_camera_error(e)
@@ -2661,7 +2848,7 @@ def main_menu(input_fn: Callable[[str], str] = input) -> int:
             print("\n發生未預期的錯誤,詳細內容如下 (請回報):", file=sys.stderr)
             traceback.print_exc()
         try:
-            input_fn("\n按 Enter 回到主選單…")
+            input_fn("\n按 Enter 回到校正選單…")
         except (EOFError, KeyboardInterrupt):
             return 0
 

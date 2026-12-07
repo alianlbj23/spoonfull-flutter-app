@@ -6,6 +6,7 @@ import '../../state/record_state.dart';
 import '../../state/sync_state.dart';
 import '../widgets/app_drawer.dart';
 import '../widgets/buttons.dart';
+import '../widgets/language_dialog.dart';
 import '../widgets/side_rail.dart';
 import 'room_list_screen.dart';
 import 'server_settings_screen.dart';
@@ -68,6 +69,11 @@ class _MainShellState extends State<MainShell>
     }
   }
 
+  void _chooseLanguage() {
+    _closeDrawer();
+    showLanguageDialog(context);
+  }
+
   void _logout() {
     _closeDrawer();
     Navigator.of(context).pop();
@@ -126,6 +132,7 @@ class _MainShellState extends State<MainShell>
                       current: _tab,
                       onSelect: _select,
                       onLogout: _logout,
+                      onLanguage: _chooseLanguage,
                       onDismiss: _closeDrawer,
                     ),
             ),

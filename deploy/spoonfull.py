@@ -64,11 +64,12 @@ HX711_PORT = 9100
 # 安裝時從專案 deploy/ 複製到 /opt/spoonfull 的檔案
 SUPPORT_FILES = ("spoonfull-recover.sh", "realsense_bridge.py", "realsense_tool.py", "spoonfull.py")
 
+# fonts-thai-tlwg:介面語言選泰文時要有泰文字型 (其他語言用系統既有的拉丁 / 中文字型)。
 APT_PACKAGES = ["python3", "python3-numpy", "python3-opencv", "libsecret-1-0", "libjsoncpp25", "libgtk-3-0",
-                "libusb-1.0-0", "systemd-timesyncd", "curl"]
+                "libusb-1.0-0", "systemd-timesyncd", "curl", "fonts-thai-tlwg"]
 # 舊版系統沒有 libjsoncpp25 / systemd-timesyncd 套件名稱時改用這組
 APT_FALLBACK = ["python3", "python3-numpy", "python3-opencv", "libsecret-1-0", "libgtk-3-0", "libusb-1.0-0",
-                "curl"]
+                "curl", "fonts-thai-tlwg"]
 
 CMD_TIMEOUT_S = 600  # 一般系統指令 (apt 可能較久)
 DOWNLOAD_TIMEOUT_S = 900

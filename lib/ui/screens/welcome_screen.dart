@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_colors.dart';
+import '../../l10n/l10n.dart';
 import '../../state/device_state.dart';
+import '../../state/hardware_state.dart';
 import '../../state/record_state.dart';
 import '../widgets/app_assets.dart';
 import '../widgets/buttons.dart';
@@ -11,6 +15,7 @@ import '../widgets/status_indicator.dart';
 import 'device_pairing_screen.dart';
 import 'main_shell.dart';
 import 'server_settings_screen.dart';
+import 'startup_calibration_screen.dart';
 
 /// 開機畫面:設定圖示、開始使用、伺服器/資料庫燈號。
 ///
@@ -69,9 +74,19 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
     );
   }
 
-  void _start() {
-    Navigator.of(context)
-        .push(MaterialPageRoute<void>(builder: (_) => const MainShell()));
+  /// 每次開 App 第一次按「開始使用」要先通過空秤校正 (RealSense 機台);
+  /// 沒通過或中途返回就留在歡迎畫面。
+  Future<void> _start() async {
+    final hardware = context.read<HardwareState>();
+    if (hardware.startupCalibrationDue) {
+      final passed = await StartupCalibrationScreen.open(context);
+      if (passed != true || !mounted) return;
+    }
+    if (!mounted) return;
+    unawaited(
+      Navigator.of(context)
+          .push(MaterialPageRoute<void>(builder: (_) => const MainShell())),
+    );
   }
 
   @override
@@ -94,7 +109,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
             top: 20,
             child: Semantics(
               button: true,
-              label: '設定',
+              label: tr('設定'),
               child: InkWell(
                 key: const Key('welcome-settings'),
                 customBorder: const CircleBorder(),
@@ -110,8 +125,8 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
               child: SpeechBubble(
                 key: const Key('welcome-hint'),
                 text: needsPairing
-                    ? '機台尚未配對,點擊「開始使用」\n取得配對碼給管理員核准'
-                    : '點擊設定圖示進行登入設定才能\n開始使用喔!',
+                    ? tr('機台尚未配對,點擊「開始使用」\n取得配對碼給管理員核准')
+                    : tr('點擊設定圖示進行登入設定才能\n開始使用喔!'),
                 color: AppColors.periwinkle,
                 tail: BubbleTail.bottomLeft,
                 width: 625,
@@ -130,7 +145,7 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
             top: 281,
             child: PrimaryButton(
               key: const Key('start-button'),
-              label: '開始使用',
+              label: tr('開始使用'),
               width: 402,
               height: 132,
               fontSize: 64,
@@ -143,15 +158,24 @@ class _WelcomeScreenState extends State<WelcomeScreen> {
             ),
           ),
           Positioned(
+            left: 475,
             right: 14,
             bottom: 12,
             child: Row(
+              mainAxisAlignment: MainAxisAlignment.end,
               children: [
-                StatusIndicator(label: '伺服器', ok: device.serverReachable),
+                Flexible(
+                  child: StatusIndicator(
+                    label: tr('伺服器'),
+                    ok: device.serverReachable,
+                  ),
+                ),
                 const SizedBox(width: 16),
-                StatusIndicator(
-                  label: '資料庫',
-                  ok: device.databaseReady && ready && hasCache,
+                Flexible(
+                  child: StatusIndicator(
+                    label: tr('資料庫'),
+                    ok: device.databaseReady && ready && hasCache,
+                  ),
                 ),
               ],
             ),

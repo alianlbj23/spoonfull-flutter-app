@@ -11,7 +11,7 @@ python3 /opt/spoonfull/spoonfull.py      # 安裝後在任何地方都可以
 |---|---|---|
 | **`spoonfull.py`** | ✅ **只要執行這一個** | 選單。安裝、開關 App、相機、秤、相機校正全部從這裡進去 |
 | `build-librealsense.sh` | ❌ 不用 | 安裝相機驅動,從選單 **6 → 4** 執行 |
-| `realsense_tool.py` | ❌ 不用 | 相機校正,從選單 **6 → 3** 進入 |
+| `realsense_tool.py` | ❌ 不用 | 相機校正與看相機畫面 (顯示正中心點深度),從選單 **6 → 3** 進入 |
 | `realsense_bridge.py` | ❌ 不用 | App 拍照時自己會用 |
 | `spoonfull-recover.sh` | ❌ 不用 | App 每次啟動時自動執行 (更新壞掉時換回舊版) |
 | `tests/` | ❌ 不用 | 自動測試:`python3 -m unittest discover -s deploy/tests -v` |

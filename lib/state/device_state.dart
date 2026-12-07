@@ -7,6 +7,7 @@ import '../core/errors/app_exception.dart';
 import '../core/utils/logger.dart';
 import '../data/models/api_models.dart';
 import '../data/models/device_config.dart';
+import '../l10n/l10n.dart';
 import '../services/app_services.dart';
 
 /// 配對狀態機 (規格 5.1)。
@@ -173,7 +174,7 @@ class DeviceState extends ChangeNotifier {
     pairingError = null;
     _failures = 0;
     if (!isConfigured) {
-      pairingError = '請先完成伺服器設定';
+      pairingError = tr('請先完成伺服器設定');
       status = PairingStatus.notPaired;
       notifyListeners();
       return;
@@ -387,7 +388,7 @@ class DeviceState extends ChangeNotifier {
     if (!isPaired || _handlingUnauthorized) return;
     _handlingUnauthorized = true;
     try {
-      forcedLogoutMessage = '認證失敗,需要重新配對';
+      forcedLogoutMessage = tr('認證失敗,需要重新配對');
       await unpair();
     } finally {
       _handlingUnauthorized = false;

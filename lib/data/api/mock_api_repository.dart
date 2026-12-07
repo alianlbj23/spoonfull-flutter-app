@@ -223,6 +223,41 @@ class MockApiRepository implements ApiRepository {
   /// 以 client_record_id 去重 (ARCHITECTURE.md §6.4):重送同一筆回原本的 record_id。
   final Map<String, String> _recordIds = {};
 
+  /// 收到過的校正 / 每日檢查 (示範與測試用)。
+  final List<CalibrationUpload> calibrationUploads = [];
+  final Map<String, CalibrationResult> _calibrations = {};
+  bool _hasWorldCalibration = false;
+
+  /// 下一次 `uploadCalibration` 要回的不合格原因 (測試用);null = 合格。
+  String? nextCalibrationFailure;
+
+  @override
+  Future<CalibrationResult> uploadCalibration(CalibrationUpload upload) async {
+    await _delay();
+    final seen = _calibrations[upload.clientRecordId];
+    if (seen != null) return seen;
+    calibrationUploads.add(upload);
+    final daily = upload.kind == CalibrationKind.dailyCheck;
+    var reason = nextCalibrationFailure;
+    nextCalibrationFailure = null;
+    // 還沒做過空秤校正就做每日檢查 → server 找不到校正。
+    if (reason == null && daily && !_hasWorldCalibration) {
+      reason = 'no_calibration';
+    }
+    final ok = reason == null;
+    if (ok && !daily) _hasWorldCalibration = true;
+    final result = CalibrationResult(
+      calibrationId: 'CAL-${_calibrations.length + 1}',
+      status: ok ? 'ok' : 'failed',
+      reason: reason,
+      stats: daily
+          ? {'marker_shift_mm': 0.4, 'plate_height_median_mm': 0.3}
+          : {'inlier_ratio': 0.97, 'rms_mm': 0.6, 'tilt_deg': 1.8},
+    );
+    _calibrations[upload.clientRecordId] = result;
+    return result;
+  }
+
   @override
   Future<MealRecordResult> uploadMealRecord(MealRecordUpload upload) async {
     await _delay();

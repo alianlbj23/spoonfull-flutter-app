@@ -186,6 +186,153 @@ void main() {
     });
   });
 
+  group('samples and std_g (capture_meta.scale)', () {
+    const settings = ScaleSettings(kind: ScaleKind.serial);
+
+    test('stdOf is the population standard deviation', () {
+      expect(ScaleService.stdOf(const []), 0);
+      expect(ScaleService.stdOf([_r(420)]), 0);
+      expect(ScaleService.stdOf([_r(100), _r(130)]), closeTo(15, 1e-9));
+      // 2, 4, 4, 4, 5, 5, 7, 9 → 平均 5、母體標準差 2
+      expect(
+        ScaleService.stdOf([
+          for (final g in <double>[2, 4, 4, 4, 5, 5, 7, 9]) _r(g),
+        ]),
+        closeTo(2, 1e-9),
+      );
+    });
+
+    test('detectStable reports the window size and its spread', () {
+      final w = ScaleService.detectStable(
+        // 前兩筆 (放上餐盒時的晃動) 不在視窗內,不算進去。
+        [
+          _r(100),
+          _r(380),
+          _r(420.0),
+          _r(420.4),
+          _r(419.8),
+          _r(420.2),
+          _r(420.1),
+        ],
+        window: 5,
+        toleranceG: 2,
+      )!;
+      expect(w.stable, isTrue);
+      expect(w.grams, closeTo(420.1, 1e-9));
+      expect(w.samples, 5);
+      expect(w.stdG, closeTo(0.2, 1e-9));
+
+      final flat = ScaleService.detectStable(
+        [_r(300), _r(300), _r(300)],
+        window: 3,
+        toleranceG: 2,
+      )!;
+      expect(flat.samples, 3);
+      expect(flat.stdG, 0);
+    });
+
+    test('single live readings carry no samples / std_g', () {
+      final r = LineScaleReader.parseLine('ST,GS,  123.4 g')!;
+      expect(r.samples, isNull);
+      expect(r.stdG, isNull);
+      // copyWith 保留 / 更新這兩個值
+      final c = r.copyWith(samples: 4, stdG: 1.5);
+      expect((c.samples, c.stdG), (4, 1.5));
+      expect(c.copyWith(stable: false).samples, 4);
+      expect(c.copyWith(stable: false).stdG, 1.5);
+    });
+
+    test('readStable (window settled) fills samples and std_g', () async {
+      final service = ScaleService(
+        _ScriptedReader([
+          _r(100), _r(380), _r(410), // 放上餐盒時晃動
+          _r(420.0), _r(420.4), _r(419.8), _r(420.2), _r(420.1),
+        ]),
+        settings: settings,
+      );
+      final w = (await service.readStable(
+        timeout: const Duration(seconds: 2),
+        window: 5,
+        toleranceG: 2,
+      ))!;
+      expect(w.stable, isTrue);
+      expect(w.grams, closeTo(420.1, 1e-9));
+      expect(w.samples, 5);
+      expect(w.stdG, closeTo(0.2, 1e-9));
+    });
+
+    test(
+      'readStable (device-reported stable) fills samples and std_g',
+      () async {
+        // 秤自己說穩定:第 3 筆 ST 就結束,這時視窗還沒滿 → 用到目前為止的讀數。
+        final service = ScaleService(
+          _ScriptedReader([
+            _r(290, stable: true),
+            _r(300, stable: true),
+            _r(310, stable: true),
+          ]),
+          settings: settings,
+        );
+        final w = (await service.readStable(
+          timeout: const Duration(seconds: 2),
+          window: 5,
+          toleranceG: 2,
+        ))!;
+        expect(w.stable, isTrue);
+        expect(w.grams, 310, reason: '回最後一筆');
+        expect(w.samples, 3);
+        expect(w.stdG, closeTo(8.16496580927726, 1e-9));
+      },
+    );
+
+    test('readStable (timeout) reports the last window as unstable', () async {
+      final values = [for (var i = 0; i < 50; i++) _r(100.0 + (i % 2) * 30)];
+      final service = ScaleService(
+        _ScriptedReader(values, interval: const Duration(milliseconds: 5)),
+        settings: settings,
+      );
+      final w = (await service.readStable(
+        timeout: const Duration(milliseconds: 150),
+        window: 4,
+        toleranceG: 2,
+      ))!;
+      expect(w.stable, isFalse);
+      // 視窗裡 100 / 130 各兩筆 → 標準差 15。
+      expect(w.samples, 4);
+      expect(w.stdG, closeTo(15, 1e-9));
+    });
+
+    test(
+      'readStable (timeout before the window fills) counts what it saw',
+      () async {
+        final service = ScaleService(
+          _ScriptedReader([
+            for (var i = 0; i < 10; i++) _r(100.0 + (i % 2) * 30),
+          ], interval: const Duration(milliseconds: 60)),
+          settings: settings,
+        );
+        // 60 ms 一筆、150 ms 逾時 → 只收到 100、130 兩筆。
+        final w = (await service.readStable(
+          timeout: const Duration(milliseconds: 150),
+          window: 5,
+          toleranceG: 2,
+        ))!;
+        expect(w.stable, isFalse);
+        expect(w.grams, 130);
+        expect(w.samples, 2);
+        expect(w.stdG, closeTo(15, 1e-9));
+      },
+    );
+
+    test('readStable with no readings at all returns null', () async {
+      final service = ScaleService(const NoScaleReader(), settings: settings);
+      expect(
+        await service.readStable(timeout: const Duration(milliseconds: 50)),
+        isNull,
+      );
+    });
+  });
+
   test('detectStable requires a full window within tolerance', () {
     final recent = [_r(1), _r(2), _r(3)];
     expect(ScaleService.detectStable(recent, window: 5, toleranceG: 2), isNull);

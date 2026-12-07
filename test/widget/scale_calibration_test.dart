@@ -123,7 +123,15 @@ void main() {
       // 5. 漂移:略過
       await _tap(tester, 'cal-skip');
 
-      // 6. 儲存
+      // 6. 儲存 (操作人員可不填;沒填過是空的)
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('cal-operator')))
+            .controller!
+            .text,
+        '',
+      );
+      await tester.enterText(find.byKey(const Key('cal-operator')), '王小明');
       await _tap(tester, 'cal-save');
       await _wait(tester, 600);
       expect(find.byType(ScaleCalibrationScreen), findsNothing);
@@ -142,6 +150,9 @@ void main() {
       expect(log, hasLength(1));
       final entry = jsonDecode(log.single) as Map<String, Object?>;
       expect(entry['item'], 'scale');
+      expect(entry['operator'], '王小明');
+      // 和空秤校正 / 每日檢查共用同一個記住的名字
+      expect(env.services.storage.calibrationOperator, '王小明');
       final result = entry['result'] as Map<String, Object?>;
       expect(result['slope_g_per_count'], closeTo(_slope, _slope * 1e-9));
       expect(result['r2'], closeTo(1, 1e-9));

@@ -15,6 +15,9 @@ class AppConstants {
   static const String mealDataPath = 'api/machine/meals/';
   static const String mealRecordPath = 'api/machine/records/';
 
+  /// 空秤校正 / 每日檢查 (PDF「資料上傳規格」U2):沒有住民、沒有菜,server 當場回結果。
+  static const String calibrationPath = 'api/machine/calibrations/';
+
   /// 健康檢查 (不需認證):回 `status`、`server_time`、`api_version`。
   /// 舊版 server 沒有這支 (404) 時退回「有任何 HTTP 回應就算可達」。
   static const String healthPath = 'api/machine/health/';
@@ -105,6 +108,22 @@ class AppConstants {
   /// 所以 RGB 不會再縮放,深度圖與上傳的照片逐像素對齊。
   static const int captureWidth = 1280;
   static const int captureHeight = 720;
+
+  /// 深度串流的解析度 (相機原始值,不對齊到彩色;PDF 2-2)。
+  static const int depthWidth = 848;
+  static const int depthHeight = 480;
+
+  /// 每次拍攝連續取幾幀深度,逐像素取非 0 值的中位數 (PDF U3):用餐紀錄與每日檢查 15,
+  /// 空秤校正 30。合併在 bridge 裡做,機台不做其他深度處理。
+  static const int mealDepthFrames = 15;
+  static const int calibrationDepthFrames = 30;
+
+  /// 秤盤平面和上次空秤校正比,超過就算「被移動過」(lib/services/hardware/plane_drift.dart)。
+  /// 5 mm:換秤盤、相機被撞都是公分等級,量測雜訊只有 0.1 mm。
+  static const double planeDriftMaxDepthMm = 5.0;
+
+  /// 12 px ≈ 工作距離 41 cm 下的 5 mm。
+  static const double planeDriftMaxShiftPx = 12.0;
 
   /// 擷取前丟掉的暖機影格數 (自動曝光收斂;30 fps 下約半秒)。
   static const int captureWarmupFrames = 15;

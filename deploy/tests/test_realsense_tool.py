@@ -708,7 +708,7 @@ class RestoreBackupTest(unittest.TestCase):
     def test_menu_has_restore_and_range_message(self):
         self.assertIn("run_restore_backup", [n for _, _, n in rt.MENU])
         with mock.patch("sys.stdout", new=io.StringIO()) as out:
-            rt.main_menu(answers_from(["", "99", "0"]))
+            rt.calibration_menu(answers_from(["", "99", "0"]))
         self.assertIn("0～15", out.getvalue())
 
 
@@ -1288,22 +1288,22 @@ class ErrorPathTest(unittest.TestCase):
     def test_materials_are_listed_before_the_menu(self):
         out = io.StringIO()
         with mock.patch("sys.stdout", new=out):
-            rt.main_menu(input_fn=answers_from(["", "0"]))
+            rt.calibration_menu(input_fn=answers_from(["", "0"]))
         text = out.getvalue()
-        self.assertLess(text.index("所需材料"), text.index("Spoonfull RealSense 相機維護工具"))
+        self.assertLess(text.index("所需材料"), text.index("0) 回上一層"))
         for must in (rt.TARGET_PDF_URL, "ChArUco", "100%", "硬板", "尺", "捲尺", "US Letter", "A4"):
             self.assertIn(must, text)
 
     def test_quitting_at_materials_skips_the_menu(self):
         out = io.StringIO()
         with mock.patch("sys.stdout", new=out):
-            self.assertEqual(rt.main_menu(input_fn=answers_from(["q"])), 0)
-        self.assertNotIn("Spoonfull RealSense 相機維護工具", out.getvalue())
+            self.assertEqual(rt.calibration_menu(input_fn=answers_from(["q"])), 0)
+        self.assertNotIn("0) 回上一層", out.getvalue())
 
     def test_p_generates_the_charuco_pdf_first(self):
         with mock.patch.object(rt, "run_generate_charuco_pdf", return_value="ok") as gen, \
                 mock.patch("sys.stdout", new=io.StringIO()):
-            rt.main_menu(input_fn=answers_from(["p", "0"]))
+            rt.calibration_menu(input_fn=answers_from(["p", "0"]))
         gen.assert_called_once()
 
     def test_option_13_also_lists_materials(self):
@@ -1314,8 +1314,8 @@ class ErrorPathTest(unittest.TestCase):
         self.assertIn("捲尺", out.getvalue())
 
     def test_menu_exits_on_zero_and_survives_tool_errors(self):
-        # 第一個 Enter:看完材料清單;每個項目結束後按 Enter 回主選單
-        answers = iter(["", "2", "", "99", "0"])
+        # 最上層選 1 (校正);Enter:看完材料清單;每個項目結束後按 Enter 回校正選單;0 回上一層,再 0 離開
+        answers = iter(["1", "", "2", "", "99", "0", "0"])
         out = io.StringIO()
 
         def boom():
@@ -1350,6 +1350,54 @@ class ErrorPathTest(unittest.TestCase):
         with self.assertRaises(rt.ToolError) as cm:
             rt.check_d400(rs, dev)
         self.assertIn("D400", str(cm.exception))
+
+
+class LiveViewTest(unittest.TestCase):
+    def test_center_pixel_and_window_median(self):
+        depth = np.zeros((480, 848), dtype=np.uint16)
+        depth[238:243, 422:427] = 4000
+        depth[240, 424] = 4020
+        c = rt.center_depth(depth, 0.0001)
+        self.assertEqual((c["x"], c["y"]), (424, 240))
+        self.assertAlmostEqual(c["pixel_m"], 0.402)
+        self.assertAlmostEqual(c["median_m"], 0.400)
+        self.assertEqual((c["valid"], c["total"]), (25, 25))
+        self.assertIn("402.0 mm", rt.center_depth_text(c))
+
+    def test_invalid_center_pixel_falls_back_to_neighbours(self):
+        depth = np.full((480, 848), 3000, dtype=np.uint16)
+        depth[240, 424] = 0
+        c = rt.center_depth(depth, 0.001)
+        self.assertIsNone(c["pixel_m"])
+        self.assertAlmostEqual(c["median_m"], 3.0)
+        self.assertEqual(c["valid"], 24)
+
+    def test_no_depth_at_all(self):
+        c = rt.center_depth(np.zeros((480, 848), dtype=np.uint16), 0.001)
+        self.assertIsNone(c["pixel_m"])
+        self.assertIsNone(c["median_m"])
+        self.assertIn("量不到", rt.center_depth_text(c))
+
+    def test_top_menu_routes_to_view_and_calibration(self):
+        out = io.StringIO()
+        with mock.patch.object(rt, "run_live_view", return_value="結束。") as view, \
+                mock.patch.object(rt, "calibration_menu", return_value=0) as calib, \
+                mock.patch("sys.stdout", new=out):
+            code = rt.main_menu(input_fn=answers_from(["2", "", "1", "9", "0"]))
+        self.assertEqual(code, 0)
+        view.assert_called_once()
+        calib.assert_called_once()
+        self.assertIn("無效的選項", out.getvalue())
+        self.assertIn("看相機畫面", out.getvalue())
+
+    def test_view_without_camera_returns_to_the_menu(self):
+        out = io.StringIO()
+        with mock.patch.object(rt, "import_cv2"), \
+                mock.patch.object(rt, "open_camera", side_effect=rt.ToolError("找不到 RealSense 相機")), \
+                mock.patch("sys.stdout", new=out):
+            code = rt.main_menu(input_fn=answers_from(["2", "", "0"]))
+        self.assertEqual(code, 0)
+        self.assertIn("找不到 RealSense 相機", out.getvalue())
 
 
 if __name__ == "__main__":

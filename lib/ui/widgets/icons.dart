@@ -97,10 +97,8 @@ class DomeIcon extends StatelessWidget {
   final Color color;
 
   @override
-  Widget build(BuildContext context) => CustomPaint(
-    size: Size.square(size),
-    painter: _DomePainter(color),
-  );
+  Widget build(BuildContext context) =>
+      CustomPaint(size: Size.square(size), painter: _DomePainter(color));
 }
 
 class _DomePainter extends CustomPainter {
@@ -194,9 +192,25 @@ ColorFilter periwinkleTo(Color target) {
   final g = channel(src.g * 255, target.g * 255);
   final b = channel(math.min(src.b * 255, 254), target.b * 255);
   return ColorFilter.matrix([
-    r[0], 0, 0, 0, r[1],
-    0, g[0], 0, 0, g[1],
-    0, 0, b[0], 0, b[1],
-    0, 0, 0, 1, 0,
+    r[0],
+    0,
+    0,
+    0,
+    r[1],
+    0,
+    g[0],
+    0,
+    0,
+    g[1],
+    0,
+    0,
+    b[0],
+    0,
+    b[1],
+    0,
+    0,
+    0,
+    1,
+    0,
   ]);
 }

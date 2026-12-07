@@ -13,7 +13,10 @@ class AppDatabase {
   /// v2:meal_records 新增 weight_g / weight_source / edge_result (ARCHITECTURE.md §6.4)。
   /// v3:meals 新增 assigned_patient_ids;meal_records 新增 server_flags
   /// (server 回的 bed_mismatch / assignment_mismatch)。
-  static const int _version = 4;
+  /// v4:meal_records 新增 depth_path / depth_meta_path (RealSense 深度圖)。
+  /// v5:meal_records 新增 note_tags / note (照服員備註,實驗流程 6-4.7)。
+  /// v6:新增 missing_after_marks (「缺餐後」標記,只存在本機)。
+  static const int _version = 6;
 
   /// Jetson / Raspberry Pi (Linux) 與其他桌面平台透過 FFI 使用 SQLite。
   static bool _factoryReady = false;
@@ -75,7 +78,32 @@ class AppDatabase {
         'ALTER TABLE meal_records ADD COLUMN depth_meta_path TEXT',
       );
     }
+    if (from < 5) {
+      // 照服員備註:勾選項目 (代碼以逗號相連) 與自由文字
+      await db.execute('ALTER TABLE meal_records ADD COLUMN note_tags TEXT');
+      await db.execute('ALTER TABLE meal_records ADD COLUMN note TEXT');
+    }
+    if (from < 6) {
+      for (final sql in _missingAfterMarksSql) {
+        await db.execute(sql);
+      }
+    }
   }
+
+  /// 「缺餐後」標記:一餐 (住民 + 膳食 + 時段 + 機台日期) 一筆。
+  static const _missingAfterMarksSql = [
+    '''
+        CREATE TABLE missing_after_marks (
+          bed_id TEXT NOT NULL,
+          patient_id TEXT NOT NULL,
+          meal_id TEXT NOT NULL,
+          meal_time_slot TEXT NOT NULL,
+          local_date TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          PRIMARY KEY (patient_id, meal_id, meal_time_slot, local_date)
+        )''',
+    'CREATE INDEX idx_missing_after_bed ON missing_after_marks (bed_id, local_date)',
+  ];
 
   static Future<void> _create(Database db) async {
     final batch = db.batch()
@@ -139,6 +167,8 @@ class AppDatabase {
           weight_source TEXT NOT NULL DEFAULT 'none',
           edge_result TEXT,
           server_flags TEXT,
+          note_tags TEXT,
+          note TEXT,
           ai_status TEXT NOT NULL,
           ai_result TEXT,
           sync_status TEXT NOT NULL,
@@ -164,6 +194,9 @@ class AppDatabase {
           error_message TEXT,
           next_attempt_at INTEGER NOT NULL DEFAULT 0
         )''');
+    for (final sql in _missingAfterMarksSql) {
+      batch.execute(sql);
+    }
     await batch.commit(noResult: true);
   }
 

@@ -6,6 +6,7 @@ import '../data/api/api_repository.dart';
 import '../data/models/api_models.dart';
 import '../data/models/auth_token.dart';
 import '../data/models/device_config.dart';
+import '../l10n/l10n.dart';
 import 'local_storage_service.dart';
 
 /// 機台配對與身分驗證 (規格 4.1、5.1、8.1)。
@@ -39,7 +40,7 @@ class DevicePairingService {
   Future<PairingStart> startPairing() {
     final settings = _storage.serverSettings;
     if (!settings.isComplete) {
-      throw const AppException(AppErrorType.localValidation, '請先完成伺服器設定');
+      throw AppException(AppErrorType.localValidation, tr('請先完成伺服器設定'));
     }
     final hardwareId = _storage.deviceConfig.deviceId;
     Validators.hardwareId(hardwareId);
@@ -58,7 +59,7 @@ class DevicePairingService {
   /// server 的整數 id 存到 [DeviceConfig.serverDeviceId],不覆蓋 App 的 UUID。
   Future<DeviceConfig> completePairing(PairingPoll approved) async {
     if (!approved.approved || approved.deviceToken.isEmpty) {
-      throw const AppException(AppErrorType.parse, '伺服器未回傳 token');
+      throw AppException(AppErrorType.parse, tr('伺服器未回傳 token'));
     }
     final now = nowUnix();
     await _storage.saveToken(

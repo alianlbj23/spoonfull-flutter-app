@@ -13,7 +13,9 @@ import '../../config/app_constants.dart';
 import '../../core/errors/app_exception.dart';
 import '../../core/utils/logger.dart';
 import '../../data/models/hardware_config.dart';
+import '../../l10n/l10n.dart';
 import 'bridge_protocol.dart';
+import 'capture_meta.dart';
 import 'depth_image.dart';
 
 typedef ProcessRunner = Future<ProcessResult> Function(
@@ -57,14 +59,14 @@ const _runnerGrace = Duration(seconds: 5);
 AppException _cameraError(String code, Object? detail) {
   Log.e('camera $code', detail);
   return AppException(AppErrorType.localValidation, switch (code) {
-    'CAMERA_UNAVAILABLE' => '這台機器的相機還沒設定好,請聯絡管理員',
-    'CAMERA_NOT_FOUND' => '找不到 RealSense 相機,請確認相機的 USB 線有接好,再試一次',
-    'CAMERA_TIMEOUT' => '相機沒有回應,請確認相機的線有接好,再試一次',
-    _ => '相機沒有拍到畫面,請確認相機的線有接好,再試一次',
+    'CAMERA_UNAVAILABLE' => tr('這台機器的相機還沒設定好,請聯絡管理員'),
+    'CAMERA_NOT_FOUND' => tr('找不到 RealSense 相機,請確認相機的 USB 線有接好,再試一次'),
+    'CAMERA_TIMEOUT' => tr('相機沒有回應,請確認相機的線有接好,再試一次'),
+    _ => tr('相機沒有拍到畫面,請確認相機的線有接好,再試一次'),
   }, code: code);
 }
 
-/// 相機擷取到的原始檔案:RGB 一定有;RealSense 另外有深度圖與其 meta。
+/// 相機擷取到的原始檔案:RGB 一定有;RealSense 另外有原始深度圖與 bridge 的 meta。
 class RawCapture {
   const RawCapture({
     required this.imagePath,
@@ -74,10 +76,12 @@ class RawCapture {
 
   final String imagePath;
 
-  /// 16-bit 灰階 PNG,單位 mm,已對齊到 RGB、同解析度;0 = 沒有資料。
+  /// 16-bit 單通道 PNG,相機原始值 (公尺 = 值 × meta 的 `depth.depth_scale_m`),
+  /// 深度串流自己的解析度、**沒有**對齊到 RGB;0 = 量不到。
   final String? depthPath;
 
-  /// 內參、序號、depth_unit_m 等 (deploy/realsense_bridge.py 的 META)。
+  /// bridge 的 meta (`spoonfull-rgbd/2`):相機、兩組內參、深度對彩色的外參。
+  /// 有深度時 [imagePath] 是 bridge 寫的無損 PNG,不可以再縮放或重新編碼。
   final String? depthMetaPath;
 
   bool get hasDepth => depthPath != null;
@@ -86,7 +90,8 @@ class RawCapture {
 /// 能拍一張原始照片的東西:相機本身,或已經開著的預覽串流 ([CameraPreview])。
 abstract interface class CaptureSource {
   /// 擷取到 [outputPath] (副檔名由實作決定,回傳實際路徑);使用者取消時回 null。
-  Future<RawCapture?> capture(String outputPath);
+  /// [frames]:連續取幾幀深度做逐像素中位數 (只有 RealSense 用得到)。
+  Future<RawCapture?> capture(String outputPath, {int frames = 1});
 }
 
 /// 拍照畫面的即時預覽:畫面從 [frames] 來,按快門時 ([capture]) 從同一條串流拍。
@@ -94,6 +99,10 @@ abstract interface class CaptureSource {
 abstract class CameraPreview implements CaptureSource {
   /// 預覽影格 (JPEG)。串流結束 (程式退出或 [close]) 時關閉。
   Stream<Uint8List> get frames;
+
+  /// 預覽畫面上看得到的 ArUco 標記 (RealSense 約每秒 2 次)。相機不偵測標記時
+  /// (舊版 bridge、OpenCV 沒有 aruco 模組) 什麼都不送;和 [frames] 一起關閉。
+  Stream<ArucoMarkers> get markers => const Stream.empty();
 
   /// 串流啟動完成;失敗時丟 [AppException] (找不到相機、bridge 沒裝…)。
   Future<void> get ready;
@@ -107,7 +116,7 @@ abstract class CameraService implements CaptureSource {
   const CameraService();
 
   @override
-  Future<RawCapture?> capture(String outputPath);
+  Future<RawCapture?> capture(String outputPath, {int frames = 1});
 
   /// 顯示在硬體設定頁的說明。
   String get description;
@@ -171,10 +180,13 @@ class RealSenseInfo {
   String get summary {
     final parts = [
       name,
-      if (serial.isNotEmpty) '序號 $serial',
-      if (firmware != null) '韌體 $firmware',
-      if (usbType != null) 'USB $usbType${onUsb2 ? ' (請改接 USB 3 埠)' : ''}',
-      if (mock) '(模擬)',
+      if (serial.isNotEmpty) tr('序號 {serial}', {'serial': serial}),
+      if (firmware != null) tr('韌體 {fw}', {'fw': firmware}),
+      if (usbType != null)
+        onUsb2
+            ? tr('USB {type} (請改接 USB 3 埠)', {'type': usbType})
+            : 'USB $usbType',
+      if (mock) tr('(模擬)'),
     ];
     return parts.join(' · ');
   }
@@ -182,9 +194,9 @@ class RealSenseInfo {
 
 /// Intel RealSense D435f:呼叫 `deploy/realsense_bridge.py` 拍一張 RGB-D。
 ///
-/// bridge 寫出三個檔案:RGB JPEG、深度 16-bit PNG (mm,對齊到 RGB、同解析度)、
-/// meta JSON。App 不直接連結 librealsense,所以 Flutter 這邊只有「跑外部程序 +
-/// 逾時 + 檢查輸出檔」。
+/// bridge 寫出三個檔案:彩色無損 PNG (1280x720)、原始深度 16-bit PNG (848x480,
+/// 不對齊、不換算) 與 meta JSON (`spoonfull-rgbd/2`)。App 不直接連結 librealsense,
+/// 所以 Flutter 這邊只有「跑外部程序 + 逾時 + 檢查輸出檔」;對齊、濾波、補洞都在 server。
 ///
 /// 環境變數:`SPOONFULL_REALSENSE_BRIDGE` 指定 bridge 路徑、`SPOONFULL_PYTHON`
 /// 指定 python 執行檔、`SPOONFULL_REALSENSE_MOCK=1` 沒有相機時用合成影像。
@@ -248,8 +260,13 @@ class RealSenseCameraService extends CameraService {
 
   @override
   String get description {
-    final serial = settings.device.isEmpty ? '' : ' 序號 ${settings.device}';
-    return 'RealSense D435f RGB-D$serial${mock ? ' (模擬)' : ''}';
+    final serial = settings.device;
+    if (serial.isEmpty) {
+      return mock ? tr('RealSense D435f RGB-D (模擬)') : 'RealSense D435f RGB-D';
+    }
+    return mock
+        ? tr('RealSense D435f RGB-D 序號 {serial} (模擬)', {'serial': serial})
+        : tr('RealSense D435f RGB-D 序號 {serial}', {'serial': serial});
   }
 
   List<String> _commonArgs() => [
@@ -258,22 +275,44 @@ class RealSenseCameraService extends CameraService {
   ];
 
   /// `--once` 的參數 (公開以便測試)。
-  List<String> captureArgs(String rgb, String depth, String meta) => [
+  List<String> captureArgs(
+    String rgb,
+    String depth,
+    String meta, {
+    int frames = 1,
+  }) => [
     bridgePath ?? bridgeFileName,
     '--once',
     rgb,
     depth,
     meta,
+    '--frames',
+    '${math.max(1, frames)}',
+    ..._streamArgs(),
+    '--warmup',
+    '${math.max(0, settings.warmupFrames)}',
+    '--timeout',
+    '${_bridgeTimeoutSeconds(frames)}',
+    ..._commonArgs(),
+  ];
+
+  List<String> _streamArgs() => [
     '--width',
     '${settings.width}',
     '--height',
     '${settings.height}',
-    '--warmup',
-    '${math.max(0, settings.warmupFrames)}',
-    '--timeout',
-    '${math.max(1, AppConstants.captureTimeout.inSeconds - 5)}',
-    ..._commonArgs(),
+    '--depth-width',
+    '${AppConstants.depthWidth}',
+    '--depth-height',
+    '${AppConstants.depthHeight}',
   ];
+
+  /// bridge 在 `--frames` > 1 時每幀自己多等 0.2 秒;這裡先扣掉,
+  /// 讓它一定比 [AppConstants.captureTimeout] (到了就砍子行程) 早結束並回報原因。
+  static int _bridgeTimeoutSeconds(int frames) {
+    final extra = frames > 1 ? (frames * 0.2).ceil() : 0;
+    return math.max(3, AppConstants.captureTimeout.inSeconds - 5 - extra);
+  }
 
   List<String> probeArgs() => [
     bridgePath ?? bridgeFileName,
@@ -285,10 +324,7 @@ class RealSenseCameraService extends CameraService {
   List<String> previewArgs() => [
     bridgePath ?? bridgeFileName,
     '--preview',
-    '--width',
-    '${settings.width}',
-    '--height',
-    '${settings.height}',
+    ..._streamArgs(),
     '--preview-fps',
     '${AppConstants.previewFps}',
     '--preview-width',
@@ -341,8 +377,8 @@ class RealSenseCameraService extends CameraService {
   }
 
   @override
-  Future<RawCapture?> capture(String outputPath) async {
-    final rgb = p.setExtension(outputPath, '.jpg');
+  Future<RawCapture?> capture(String outputPath, {int frames = 1}) async {
+    final rgb = p.setExtension(outputPath, '.png');
     final depth = depthPathFor(rgb);
     final meta = depthMetaPathFor(rgb);
     final bridge = bridgePath;
@@ -365,7 +401,7 @@ class RealSenseCameraService extends CameraService {
     try {
       result = await _run(
         python,
-        captureArgs(rgb, depth, meta),
+        captureArgs(rgb, depth, meta, frames: frames),
       ).timeout(AppConstants.captureTimeout + _runnerGrace);
     } on ProcessException catch (e) {
       throw _cameraError('CAMERA_UNAVAILABLE', '$python: ${e.message}');
@@ -391,57 +427,69 @@ class RealSenseCameraService extends CameraService {
     return raw;
   }
 
-  /// 檢查 bridge 寫出的三個檔案:RGB 非空、深度是 16-bit 灰階 PNG 且尺寸和 meta
-  /// 一致。不合格時刪掉檔案再丟 [AppException]。
+  /// 檢查 bridge 寫出的三個檔案 (PDF S1 第 3 步,server 也會再查一次):
+  /// 彩色是 PNG 且尺寸等於 meta 的 `color`、深度是 16-bit 單通道 PNG 且尺寸等於 meta 的
+  /// `depth`、meta 帶齊內參 / 外參 / depth scale / 序號。不合格時刪掉檔案再丟 [AppException]。
   static Future<RawCapture> validateOutput(
     String rgb,
     String depth,
     String meta, {
     String stderr = '',
   }) async {
-    void discard() {
+    Never fail(String detail) {
       for (final f in [rgb, depth, meta]) {
         try {
           File(f).deleteSync();
         } catch (_) {}
       }
+      throw _cameraError('CAMERA_FAILED', detail);
     }
 
     final rgbFile = File(rgb);
     final depthFile = File(depth);
     final metaFile = File(meta);
     if (!rgbFile.existsSync() || rgbFile.lengthSync() == 0) {
-      discard();
-      throw _cameraError('CAMERA_FAILED', 'bridge wrote no RGB file: $stderr');
+      fail('bridge wrote no RGB file: $stderr');
     }
     if (!depthFile.existsSync() || !metaFile.existsSync()) {
-      discard();
-      throw _cameraError(
-        'CAMERA_FAILED',
-        'bridge wrote no depth / meta file: $stderr',
-      );
+      fail('bridge wrote no depth / meta file: $stderr');
     }
-    // 深度圖必須是 16-bit 灰階 PNG,尺寸要和 meta 一致 (bridge 已對齊到 RGB)。
     final Map<String, Object?> metaJson;
     try {
       metaJson = (jsonDecode(await metaFile.readAsString()) as Map)
           .cast<String, Object?>();
     } on Object catch (e) {
-      discard();
-      throw _cameraError('CAMERA_FAILED', 'bad depth meta: $e');
+      fail('bad bridge meta: $e');
+    }
+    if (metaJson['format'] != CaptureMeta.bridgeFormat) {
+      fail(
+        'bridge meta format ${metaJson['format']} != '
+        '${CaptureMeta.bridgeFormat} (old realsense_bridge.py?)',
+      );
+    }
+    final problem = CaptureMeta.problem(metaJson);
+    if (problem != null) fail('bridge meta has no usable $problem');
+    final depthMeta = (metaJson['depth'] as Map).cast<String, Object?>();
+    final colorMeta = (metaJson['color'] as Map).cast<String, Object?>();
+
+    final color = pngHeader(await _readHead(rgbFile));
+    if (color == null) fail('color image is not a PNG');
+    if (color.width != colorMeta['width'] ||
+        color.height != colorMeta['height']) {
+      fail(
+        'color ${color.width}x${color.height} != meta '
+        '${colorMeta['width']}x${colorMeta['height']}',
+      );
     }
     final head = pngHeader(await _readHead(depthFile));
-    final mw = (metaJson['width'] as num?)?.toInt();
-    final mh = (metaJson['height'] as num?)?.toInt();
     if (head == null || head.bitDepth != 16 || head.colorType != 0) {
-      discard();
-      throw _cameraError('CAMERA_FAILED', 'depth is not a 16-bit gray PNG');
+      fail('depth is not a 16-bit gray PNG');
     }
-    if (head.width != mw || head.height != mh) {
-      discard();
-      throw _cameraError(
-        'CAMERA_FAILED',
-        'depth ${head.width}x${head.height} != meta ${mw}x$mh',
+    if (head.width != depthMeta['width'] ||
+        head.height != depthMeta['height']) {
+      fail(
+        'depth ${head.width}x${head.height} != meta '
+        '${depthMeta['width']}x${depthMeta['height']}',
       );
     }
     return RawCapture(imagePath: rgb, depthPath: depth, depthMetaPath: meta);
@@ -475,7 +523,7 @@ class RealSenseCameraService extends CameraService {
 }
 
 /// RealSense 的預覽串流:`realsense_bridge.py --preview` 一直開著,stdout 送
-/// 影格、stdin 收拍照指令 (格式見 bridge 開頭與 [BridgeMessageParser])。
+/// 影格與 ArUco 標記、stdin 收拍照指令 (格式見 bridge 開頭與 [BridgeMessageParser])。
 ///
 /// 啟動失敗 (bridge 沒裝、找不到相機、逾時) 從 [ready] 丟出;串流途中斷掉
 /// (相機被拔) 時 [frames] 會關閉,之後的 [capture] 會失敗,畫面要提示重試。
@@ -487,6 +535,7 @@ class RealSensePreview extends CameraPreview {
 
   final RealSenseCameraService _camera;
   final _frames = StreamController<Uint8List>.broadcast();
+  final _markers = StreamController<ArucoMarkers>.broadcast();
   final _ready = Completer<RealSenseInfo>();
   final _stderrTail = <String>[];
   Process? _process;
@@ -499,6 +548,9 @@ class RealSensePreview extends CameraPreview {
 
   @override
   Stream<Uint8List> get frames => _frames.stream;
+
+  @override
+  Stream<ArucoMarkers> get markers => _markers.stream;
 
   @override
   Future<void> get ready => _ready.future;
@@ -576,6 +628,17 @@ class RealSensePreview extends CameraPreview {
         }
       case 'frame':
         if (!_frames.isClosed) _frames.add(msg.payload);
+      case 'aruco':
+        final markers = ArucoMarkers.tryParse(msg.payload);
+        if (markers == null) {
+          // 每秒 2 次,不當錯誤記;畫面上的標記提示過幾秒會自己消失
+          Log.d(
+            'realsense preview: bad aruco message: '
+            '${utf8.decode(msg.payload, allowMalformed: true)}',
+          );
+        } else if (!_markers.isClosed) {
+          _markers.add(markers);
+        }
       case 'captured' || 'error':
         final reply = _reply;
         _reply = null;
@@ -603,7 +666,7 @@ class RealSensePreview extends CameraPreview {
       }, 'preview exit $code: ${_stderrTail.join('\n')}');
       _fail(err);
     }
-    _frames.close();
+    _closeStreams();
   }
 
   void _fail(AppException error) {
@@ -611,11 +674,16 @@ class RealSensePreview extends CameraPreview {
     final reply = _reply;
     _reply = null;
     if (reply != null && !reply.isCompleted) reply.completeError(error);
-    if (_process == null) _frames.close();
+    if (_process == null) _closeStreams();
+  }
+
+  void _closeStreams() {
+    _frames.close();
+    _markers.close();
   }
 
   @override
-  Future<RawCapture?> capture(String outputPath) async {
+  Future<RawCapture?> capture(String outputPath, {int frames = 1}) async {
     await ready;
     final process = _process;
     if (process == null || _closing) {
@@ -624,7 +692,7 @@ class RealSensePreview extends CameraPreview {
     if (_reply != null) {
       throw _cameraError('CAMERA_FAILED', 'capture already in progress');
     }
-    final rgb = p.setExtension(outputPath, '.jpg');
+    final rgb = p.setExtension(outputPath, '.png');
     final depth = RealSenseCameraService.depthPathFor(rgb);
     final meta = RealSenseCameraService.depthMetaPathFor(rgb);
     await File(rgb).parent.create(recursive: true);
@@ -642,9 +710,10 @@ class RealSensePreview extends CameraPreview {
       process.stdin.writeln(
         jsonEncode({
           'cmd': 'capture',
-          'rgb': rgb,
+          'color': rgb,
           'depth': depth,
           'meta': meta,
+          'frames': math.max(1, frames),
         }),
       );
       await process.stdin.flush();
@@ -709,9 +778,9 @@ class RealSensePreview extends CameraPreview {
     }
     if (!_ready.isCompleted) {
       _ready.completeError(
-        const AppException(
+        AppException(
           AppErrorType.localValidation,
-          '已取消',
+          tr('已取消'),
           code: 'CAMERA_CLOSED',
         ),
       );
@@ -720,14 +789,15 @@ class RealSensePreview extends CameraPreview {
     _reply = null;
     if (reply != null && !reply.isCompleted) {
       reply.completeError(
-        const AppException(
+        AppException(
           AppErrorType.localValidation,
-          '已取消',
+          tr('已取消'),
           code: 'CAMERA_CLOSED',
         ),
       );
     }
     if (!_frames.isClosed) await _frames.close();
+    if (!_markers.isClosed) await _markers.close();
   }
 }
 
@@ -748,14 +818,14 @@ class ImagePickerCameraService extends CameraService {
       !filesOnly && _picker.supportsImageSource(ImageSource.camera);
 
   @override
-  String get description => opensCamera ? '系統相機' : '選擇圖片檔案 (無深度)';
+  String get description => opensCamera ? tr('系統相機') : tr('選擇圖片檔案 (無深度)');
 
   @override
-  Future<RawCapture?> capture(String outputPath) async {
+  Future<RawCapture?> capture(String outputPath, {int frames = 1}) async {
     if (opensCamera && _isMobile) {
       final status = await Permission.camera.request();
       if (!status.isGranted) {
-        throw const AppException(AppErrorType.localValidation, '需要相機權限才能拍攝照片');
+        throw AppException(AppErrorType.localValidation, tr('需要相機權限才能拍攝照片'));
       }
     }
     final picked = await _picker.pickImage(
@@ -791,8 +861,9 @@ class MockCameraService extends CameraService {
   final int seed;
 
   @override
-  String get description =>
-      '模擬相機 (${width}x$height${withDepth ? ', RGB-D' : ''})';
+  String get description => withDepth
+      ? tr('模擬相機 ({w}x{h}, RGB-D)', {'w': width, 'h': height})
+      : tr('模擬相機 ({w}x{h})', {'w': width, 'h': height});
 
   @override
   bool get supportsPreview => true;
@@ -801,46 +872,108 @@ class MockCameraService extends CameraService {
   CameraPreview openPreview() => MockCameraPreview(this);
 
   @override
-  Future<RawCapture?> capture(String outputPath) async {
-    final out = p.setExtension(outputPath, '.jpg');
+  Future<RawCapture?> capture(String outputPath, {int frames = 1}) async {
+    final rendered = render(width, height, withTray: withTray, seed: seed);
+    if (!withDepth) {
+      final out = p.setExtension(outputPath, '.jpg');
+      await File(out).parent.create(recursive: true);
+      await File(out)
+          .writeAsBytes(img.encodeJpg(rendered, quality: 92), flush: true);
+      return RawCapture(imagePath: out);
+    }
+    // RGB-D:與 realsense_bridge.py --mock 相同的三個檔 (彩色 PNG、原始深度、meta)。
+    final out = p.setExtension(outputPath, '.png');
     await File(out).parent.create(recursive: true);
-    await File(out).writeAsBytes(
-      img.encodeJpg(
-        render(width, height, withTray: withTray, seed: seed),
-        quality: 92,
-      ),
-      flush: true,
-    );
-    if (!withDepth) return RawCapture(imagePath: out);
+    await File(out).writeAsBytes(img.encodePng(rendered), flush: true);
     final depth = RealSenseCameraService.depthPathFor(out);
     final meta = RealSenseCameraService.depthMetaPathFor(out);
     await File(depth).writeAsBytes(
-      img.encodePng(renderDepth(width, height, withTray: withTray)),
+      img.encodePng(renderDepth(depthWidth, depthHeight, withTray: withTray)),
       flush: true,
     );
-    await File(meta).writeAsString(
-      jsonEncode({
-        'format': 'spoonfull-rgbd/1',
-        'mock': true,
-        'serial': 'MOCK000000',
-        'name': 'Intel RealSense D435f (mock)',
-        'width': width,
-        'height': height,
-        'depth_unit_m': 0.001,
-        'depth_aligned_to': 'color',
-        'intrinsics': {
-          'fx': width * 0.72,
-          'fy': width * 0.72,
-          'ppx': width / 2,
-          'ppy': height / 2,
-        },
-      }),
-      flush: true,
-    );
+    await File(meta)
+        .writeAsString(jsonEncode(bridgeMeta(frames: frames)), flush: true);
     return RawCapture(imagePath: out, depthPath: depth, depthMetaPath: meta);
   }
 
-  /// 對應 [render] 構圖的深度:秤面 600 mm,餐盒邊緣高 40 mm,格子裡的食物再凸起。
+  /// 深度圖的解析度:與彩色不同 (真相機是 848x480 對 1280x720),沒有對齊。
+  int get depthWidth => math.max(8, width * 848 ~/ 1280);
+  int get depthHeight => math.max(8, height * 480 ~/ 720);
+
+  /// 深度圖的單位 (公尺 / 單位),同相機設定的 depth units 0.0001。
+  static const depthScaleM = 0.0001;
+  static const mockSerial = 'MOCK000000';
+
+  /// 與 bridge 相同格式 (`spoonfull-rgbd/2`) 的 meta。
+  Map<String, Object?> bridgeMeta({int frames = 1}) => {
+    'format': CaptureMeta.bridgeFormat,
+    'bridge_version': 'mock',
+    'librealsense': null,
+    'mock': true,
+    'camera': {
+      'model': 'D435f',
+      'name': 'Intel RealSense D435f (mock)',
+      'serial': mockSerial,
+      'firmware': '0.0.0.0',
+      'usb_type': '3.2',
+      'preset': 'high_accuracy',
+      'disparity_shift': 0,
+      'health_check': null,
+    },
+    'depth': {
+      'width': depthWidth,
+      'height': depthHeight,
+      'fps': 30,
+      'depth_scale_m': depthScaleM,
+      'frames_requested': frames,
+      'frames_merged': frames,
+      'merge': 'median_valid',
+      'intrinsics': {
+        'fx': depthWidth * 0.5,
+        'fy': depthWidth * 0.5,
+        'ppx': depthWidth / 2,
+        'ppy': depthHeight / 2,
+        'model': 'brown_conrady',
+        'coeffs': [0.0, 0.0, 0.0, 0.0, 0.0],
+      },
+    },
+    'color': {
+      'width': width,
+      'height': height,
+      'fps': 30,
+      'intrinsics': {
+        'fx': width * 0.71,
+        'fy': width * 0.71,
+        'ppx': width / 2,
+        'ppy': height / 2,
+        'model': 'inverse_brown_conrady',
+        'coeffs': [0.0, 0.0, 0.0, 0.0, 0.0],
+      },
+      'opencv_intrinsics': null,
+    },
+    'depth_to_color': {
+      'rotation': [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+      'translation_m': [0.0148, 0.0001, 0.0003],
+    },
+    // 秤盤四角的 ArUco 標記 (秤面 400 mm),同 realsense_bridge.py --mock。
+    'markers': [
+      for (final (id, fx, fy) in const [
+        (0, 0.1, 0.9),
+        (1, 0.9, 0.9),
+        (2, 0.9, 0.1),
+        (3, 0.1, 0.1),
+      ])
+        {
+          'id': id,
+          'center_px': [width * fx, height * fy],
+          'depth_m': 0.4,
+          'points': 400,
+        },
+    ],
+  };
+
+  /// 對應 [render] 構圖的原始深度 (單位 [depthScaleM]):秤面 400 mm,餐盒邊緣高 40 mm,
+  /// 格子裡的食物再凸起。
   static img.Image renderDepth(int width, int height, {bool withTray = true}) {
     final depth = img.Image(
       width: width,
@@ -851,15 +984,15 @@ class MockCameraService extends CameraService {
     final x0 = (width * 0.22).round(), y0 = (height * 0.18).round();
     final x1 = (width * 0.78).round(), y1 = (height * 0.82).round();
     for (final px in depth) {
-      var mm = 600.0;
+      var mm = 400.0;
       if (withTray && px.x >= x0 && px.x < x1 && px.y >= y0 && px.y < y1) {
         final inset = math.min(
           math.min(px.x - x0, x1 - 1 - px.x),
           math.min(px.y - y0, y1 - 1 - px.y),
         );
-        mm = inset < 2 ? 0 : (inset < 6 ? 560 : 575);
+        mm = inset < 2 ? 0 : (inset < 6 ? 360 : 375);
       }
-      px.r = mm.round();
+      px.r = (mm / 1000 / depthScaleM).round();
     }
     return depth;
   }
@@ -961,6 +1094,7 @@ class MockCameraService extends CameraService {
 }
 
 /// 模擬相機的預覽:固定間隔送同一張合成畫面,快門時交給 [MockCameraService.capture]。
+/// 不會自己送 ArUco 標記;測試用 [sendMarkers] 模擬 bridge 的 `aruco` 訊息。
 class MockCameraPreview extends CameraPreview {
   MockCameraPreview(
     this._camera, {
@@ -986,6 +1120,7 @@ class MockCameraPreview extends CameraPreview {
 
   final MockCameraService _camera;
   final _frames = StreamController<Uint8List>.broadcast();
+  final _markers = StreamController<ArucoMarkers>.broadcast();
   late final Uint8List _jpeg;
   late final Timer _timer;
 
@@ -997,14 +1132,22 @@ class MockCameraPreview extends CameraPreview {
   Stream<Uint8List> get frames => _frames.stream;
 
   @override
+  Stream<ArucoMarkers> get markers => _markers.stream;
+
+  /// 模擬收到一則 `aruco` 訊息 (測試用)。
+  void sendMarkers(Iterable<int> ids) {
+    if (!_markers.isClosed) _markers.add(ArucoMarkers(ids));
+  }
+
+  @override
   Future<void> get ready => Future.value();
 
   @override
-  Future<RawCapture?> capture(String outputPath) async {
+  Future<RawCapture?> capture(String outputPath, {int frames = 1}) async {
     if (closed) {
       throw _cameraError('CAMERA_FAILED', 'preview closed');
     }
-    return _camera.capture(outputPath);
+    return _camera.capture(outputPath, frames: frames);
   }
 
   @override
@@ -1012,5 +1155,6 @@ class MockCameraPreview extends CameraPreview {
     closed = true;
     _timer.cancel();
     if (!_frames.isClosed) await _frames.close();
+    if (!_markers.isClosed) await _markers.close();
   }
 }

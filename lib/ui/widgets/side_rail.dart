@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../core/theme/app_colors.dart';
+import '../../l10n/l10n.dart';
 
 /// 左側窄欄 (顯示 S),點擊開啟側選單;底部顯示連線與待上傳數量。
 class SideRail extends StatelessWidget {
@@ -23,7 +24,7 @@ class SideRail extends StatelessWidget {
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
-      label: '開啟選單',
+      label: tr('開啟選單'),
       child: GestureDetector(
         key: const Key('side-rail'),
         behavior: HitTestBehavior.opaque,
@@ -45,7 +46,7 @@ class SideRail extends StatelessWidget {
               ),
               const Spacer(),
               Tooltip(
-                message: online ? '在線' : '離線',
+                message: online ? tr('在線') : tr('離線'),
                 child: Icon(
                   online ? Icons.cloud_done_rounded : Icons.cloud_off_rounded,
                   color: online ? Colors.white : AppColors.statusRed,
@@ -67,7 +68,7 @@ class SideRail extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
                   child: Tooltip(
-                    message: '待上傳 $pendingCount 筆',
+                    message: tr('待上傳 {count} 筆', {'count': pendingCount}),
                     child: CircleAvatar(
                       radius: 14,
                       backgroundColor: AppColors.orangeButtonBottom,

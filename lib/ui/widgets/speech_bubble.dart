@@ -67,10 +67,18 @@ class _BubblePainter extends CustomPainter {
     const radius = 22.0;
     final tailSize = tail == BubbleTail.left ? 18.0 : 26.0;
     final body = tail == BubbleTail.left
-        ? Rect.fromLTRB(tailSize, stroke / 2, size.width - stroke / 2,
-            size.height - stroke / 2)
-        : Rect.fromLTRB(stroke / 2, stroke / 2, size.width - stroke / 2,
-            size.height - tailSize);
+        ? Rect.fromLTRB(
+            tailSize,
+            stroke / 2,
+            size.width - stroke / 2,
+            size.height - stroke / 2,
+          )
+        : Rect.fromLTRB(
+            stroke / 2,
+            stroke / 2,
+            size.width - stroke / 2,
+            size.height - tailSize,
+          );
     final path = Path()
       ..addRRect(RRect.fromRectAndRadius(body, const Radius.circular(radius)));
     final tailPath = Path();

@@ -154,10 +154,7 @@ class _Key extends StatelessWidget {
       decoration: BoxDecoration(
         borderRadius: radius,
         border: Border(
-          top: BorderSide(
-            color: Colors.white.withValues(alpha: 0.3),
-            width: 3,
-          ),
+          top: BorderSide(color: Colors.white.withValues(alpha: 0.3), width: 3),
         ),
       ),
       child: Material(

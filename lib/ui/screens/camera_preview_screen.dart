@@ -6,6 +6,8 @@ import 'package:provider/provider.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
+import '../../l10n/l10n.dart';
+import '../../services/hardware/bridge_protocol.dart';
 import '../../services/hardware/camera_service.dart';
 import '../../services/hardware/hardware_service.dart';
 import '../../state/record_state.dart';
@@ -16,6 +18,9 @@ import 'capture_flow.dart';
 ///
 /// 進來就開預覽串流 ([RecordState.openPreview]);按快門從同一條串流拍照 + 秤重
 /// + 品質檢查,不通過時可以直接在這裡重拍。離開時關掉串流。
+/// 有秤時按下快門會先等秤穩定才拍 (實驗流程 6-4.2),這段時間畫面顯示
+/// 「等待秤穩定…手請離開餐盤」,快門不能再按。
+/// 相機有回報 ArUco 標記時,畫面左上角提示看到幾個 (只是提示,不擋快門)。
 /// 回傳 [CaptureResult],取消時 null。
 class CameraPreviewScreen extends StatefulWidget {
   const CameraPreviewScreen({super.key});
@@ -27,7 +32,15 @@ class CameraPreviewScreen extends StatefulWidget {
 class _CameraPreviewScreenState extends State<CameraPreviewScreen> {
   CameraPreview? _preview;
   StreamSubscription<Uint8List>? _sub;
+  StreamSubscription<ArucoMarkers>? _markerSub;
   Uint8List? _frame;
+
+  /// 超過這麼久沒收到標記資訊就不再顯示 (正常約每 0.5 秒一次)。
+  static const _markersStaleAfter = Duration(seconds: 3);
+
+  /// 最近一次看到的 ArUco 標記;沒收到過或太久沒更新時 null (不顯示)。
+  ArucoMarkers? _markers;
+  Timer? _markersTimer;
 
   /// 啟動失敗或拍照失敗的訊息。
   String? _error;
@@ -45,6 +58,8 @@ class _CameraPreviewScreenState extends State<CameraPreviewScreen> {
   @override
   void dispose() {
     _sub?.cancel();
+    _markerSub?.cancel();
+    _markersTimer?.cancel();
     unawaited(_preview?.close());
     super.dispose();
   }
@@ -52,9 +67,12 @@ class _CameraPreviewScreenState extends State<CameraPreviewScreen> {
   void _open() {
     final state = context.read<RecordState>();
     _sub?.cancel();
+    _markerSub?.cancel();
+    _markersTimer?.cancel();
     unawaited(_preview?.close());
     setState(() {
       _frame = null;
+      _markers = null;
       _error = null;
       _ended = false;
     });
@@ -76,12 +94,22 @@ class _CameraPreviewScreenState extends State<CameraPreviewScreen> {
       },
       onDone: () {
         if (!mounted || !identical(_preview, preview)) return;
+        _markersTimer?.cancel();
         setState(() {
           _ended = true;
-          _error ??= '相機的畫面中斷了,請確認 USB 線有接好,再按「重試」';
+          _markers = null;
+          _error ??= tr('相機的畫面中斷了,請確認 USB 線有接好,再按「重試」');
         });
       },
     );
+    _markerSub = preview.markers.listen((markers) {
+      if (!mounted || !identical(_preview, preview) || _ended) return;
+      _markersTimer?.cancel();
+      _markersTimer = Timer(_markersStaleAfter, () {
+        if (mounted) setState(() => _markers = null);
+      });
+      if (markers != _markers) setState(() => _markers = markers);
+    });
     preview.ready.catchError((Object e) {
       if (!mounted || !identical(_preview, preview)) return;
       setState(() {
@@ -133,6 +161,7 @@ class _CameraPreviewScreenState extends State<CameraPreviewScreen> {
   @override
   Widget build(BuildContext context) {
     final frame = _frame;
+    final markers = _markers;
     final canShoot = frame != null && !_busy && !_ended;
     return Scaffold(
       backgroundColor: Colors.black,
@@ -153,6 +182,16 @@ class _CameraPreviewScreenState extends State<CameraPreviewScreen> {
                     )
                   else
                     _Placeholder(error: _error),
+                  if (frame != null && markers != null)
+                    Positioned(
+                      left: 12,
+                      top: 12,
+                      right: 12,
+                      child: Align(
+                        alignment: Alignment.topLeft,
+                        child: _MarkerChip(markers: markers),
+                      ),
+                    ),
                   if (frame != null && _error != null)
                     Positioned(
                       left: 0,
@@ -221,7 +260,7 @@ class _Placeholder extends StatelessWidget {
                   ),
                   const SizedBox(height: 24),
                   Text(
-                    '相機啟動中…',
+                    tr('相機啟動中…'),
                     key: const Key('preview-starting'),
                     style: AppText.size(30, color: Colors.white),
                   ),
@@ -249,6 +288,64 @@ class _Placeholder extends StatelessWidget {
   }
 }
 
+/// 左上角的 ArUco 標記提示:4 個都看到時一個小小的「標記 4/4」,
+/// 有被擋住的就用警告色說是哪幾個。
+class _MarkerChip extends StatelessWidget {
+  const _MarkerChip({required this.markers});
+
+  final ArucoMarkers markers;
+
+  @override
+  Widget build(BuildContext context) {
+    final total = ArucoMarkers.required.length;
+    final missing = markers.missing;
+    final ok = missing.isEmpty;
+    final seen = total - missing.length;
+    final text = ok
+        ? tr('標記 {seen}/{total}', {'seen': seen, 'total': total})
+        : missing.length == total
+        ? tr('標記 {seen}/{total}:都沒看到,請確認秤盤在畫面內、手已移開', {
+            'seen': seen,
+            'total': total,
+          })
+        // 用編號說是哪幾個:標記不一定照實驗流程的順序貼 (ID 0 左前…),不能用位置稱呼。
+        : tr('標記 {seen}/{total}:ID {ids} 被擋住,請把手移開', {
+            'seen': seen,
+            'total': total,
+            'ids': missing.join(tr('、')),
+          });
+    return IgnorePointer(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: ok ? Colors.black54 : AppColors.orangeText,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                ok ? Icons.check_circle_rounded : Icons.warning_amber_rounded,
+                size: 22,
+                color: ok ? AppColors.statusGreen : Colors.white,
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  text,
+                  key: Key(ok ? 'marker-hint-ok' : 'marker-hint-warning'),
+                  style: AppText.size(ok ? 18 : 22, color: Colors.white),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _SidePanel extends StatelessWidget {
   const _SidePanel({
     required this.canShoot,
@@ -270,12 +367,12 @@ class _SidePanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final scale = context.select<RecordState, bool>((s) => s.scaleEnabled);
     final hint = busy
-        ? '拍照中…'
+        ? (scale ? tr('等待秤穩定…\n手請離開餐盤') : tr('拍攝中…'))
         : ended
-        ? '相機沒有畫面'
+        ? tr('相機沒有畫面')
         : canShoot
-        ? (scale ? '放好餐盒後\n按下快門' : '按下快門拍照')
-        : '請稍候…';
+        ? (scale ? tr('放好餐盒後\n按下快門') : tr('按下快門拍照'))
+        : tr('請稍候…');
     return Container(
       width: 220,
       color: Colors.white,
@@ -299,13 +396,16 @@ class _SidePanel extends StatelessWidget {
             hint,
             key: const Key('preview-hint'),
             textAlign: TextAlign.center,
-            style: AppText.size(24, color: AppColors.navy),
+            style: AppText.size(
+              L10n.current == AppLanguage.zhTW ? 24 : 22,
+              color: AppColors.navy,
+            ),
           ),
           const Spacer(),
           if (ended)
             PrimaryButton(
               key: const Key('preview-retry'),
-              label: '重試',
+              label: tr('重試'),
               width: 180,
               height: 64,
               fontSize: 26,
@@ -335,7 +435,7 @@ class ShutterButton extends StatelessWidget {
     return Semantics(
       button: true,
       enabled: enabled,
-      label: '快門',
+      label: tr('快門'),
       child: Opacity(
         opacity: enabled ? 1 : 0.35,
         child: Material(

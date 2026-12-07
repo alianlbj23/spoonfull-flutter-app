@@ -9,7 +9,7 @@ API 規格與開發細節見 [docs/API.md](docs/API.md);部署的技術說明見
 |---|---|---|
 | 開發電腦 | `flutter analyze`、`flutter test` | 測試 App (一、測試) |
 | 開發電腦 | `python3 -m unittest discover -s deploy/tests -v` | 測試機台工具 (一、測試) |
-| 開發電腦 | `python tools/send_test_records.py` | 不開 App,直接對 server 測配對與上傳 (互動選單) |
+| 開發電腦 | `python tools/send_test_records.py` | 不開 App,直接對 server 測配對與上傳 (互動選單;`--help` 看參數) |
 | **機台** | **`python3 deploy/spoonfull.py`** (安裝後也可以用 `python3 /opt/spoonfull/spoonfull.py`) | **機台上只要執行這一個**:安裝、開關 App、相機、秤、相機校正全部在這個選單裡 |
 
 `deploy/` 底下其他檔案都**不用自己執行**:
@@ -50,6 +50,13 @@ API 規格與開發細節見 [docs/API.md](docs/API.md);部署的技術說明見
    ```bash
    python tools/send_test_records.py
    ```
+   要連 RealSense 的深度一起測 (不用相機,用合成影像;空秤校正把 `--frames` 改 30):
+   ```bash
+   python3 deploy/realsense_bridge.py --mock --once color.png depth.png meta.json --frames 15
+   python tools/send_test_records.py --image color.png --depth depth.png --meta meta.json                          # 用餐紀錄
+   python tools/send_test_records.py --calibration daily_check --image color.png --depth depth.png --meta meta.json  # 每日檢查 (空秤校正:calibration)
+   ```
+   加 `--dry-run` 不連線,只印出會送哪些欄位、各多大。
 
 > 推到 `main` 之前,1～3 都要通過。CI 也會跑 `flutter analyze` 與 `flutter test`,沒過就不會發佈。
 
@@ -95,6 +102,12 @@ API 規格與開發細節見 [docs/API.md](docs/API.md);部署的技術說明見
    | 沒有秤 | 不使用秤 |
 
 6. 按 **儲存**,然後走一次:選病房 → 床位 → 餐前 → 放餐盒 → 拍照 → 按快門 → 確認頁有重量 → 上傳。
+   - 有秤時按快門後會先等秤穩定才拍,手要離開餐盤。
+   - 還沒有真的秤、先選「模擬」的話,重量是假值,上傳時會標成 `dummy`,server 不會拿來算。
+7. **空秤校正** (安裝完成、相機或秤被移動或撞到、換秤盤、重做相機校正、更新相機韌體之後都要做):
+   相機與秤通電 15 分鐘後,秤盤清空只留底墊與 4 個 ArUco 標記 → **設定 → 硬體設定 → 空秤校正與每日檢查 → 空秤校正** → 照畫面指示拍一張。
+   畫面顯示「合格」才算完成;不合格會寫原因 (標記被擋、秤盤上有東西…),排除後重拍。需要連得到伺服器。
+8. **每日檢查** (每天開機後一次):病房列表上方會出現提醒,按下去 → 秤盤清空 → 拍一張。不合格時照畫面指示清空重拍或重做空秤校正。
 
 ### 3. HX711 秤校正 (秤直接接 GPIO 才需要)
 

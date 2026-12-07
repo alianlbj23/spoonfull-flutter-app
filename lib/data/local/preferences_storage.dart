@@ -30,6 +30,11 @@ class PreferencesStorage {
   static const _currentSlot = 'meals.current_slot';
   static const _currentSlotAt = 'meals.current_slot_at';
   static const _hardware = 'hardware.config';
+  static const _calibrationStatus = 'hardware.calibration_status';
+  static const _calibrationOperator = 'hardware.calibration_operator';
+  static const _planeReference = 'hardware.plane_reference';
+  static const _recalibrationNeeded = 'hardware.recalibration_needed';
+  static const _language = 'app.language';
 
   static Future<PreferencesStorage> create() async =>
       PreferencesStorage(await SharedPreferences.getInstance());
@@ -130,6 +135,55 @@ class PreferencesStorage {
 
   Future<void> writeHardwareConfig(HardwareConfig c) =>
       _prefs.setString(_hardware, jsonEncode(c.toJson()));
+
+  /// 最近一次空秤校正 / 每日檢查的結果 (JSON;格式見 CalibrationStatus)。
+  Map<String, Object?> readCalibrationStatus() {
+    final raw = _prefs.getString(_calibrationStatus);
+    if (raw == null) return const {};
+    try {
+      return (jsonDecode(raw) as Map).cast<String, Object?>();
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<void> writeCalibrationStatus(Map<String, Object?> json) =>
+      _prefs.setString(_calibrationStatus, jsonEncode(json));
+
+  /// 介面語言代碼 (`AppLanguage.code`);沒選過為 null。
+  String? readLanguage() => _prefs.getString(_language);
+
+  Future<void> writeLanguage(String code) => _prefs.setString(_language, code);
+
+  /// 上次做校正 / 每日檢查的人填的名字 (下次預填;沒填過為空字串)。
+  String readCalibrationOperator() =>
+      _prefs.getString(_calibrationOperator) ?? '';
+
+  Future<void> writeCalibrationOperator(String name) =>
+      _prefs.setString(_calibrationOperator, name);
+
+  /// 上次合格的空秤校正拍到的 ArUco 標記 (bridge meta 的 `markers`;JSON 清單)。
+  /// 沒存過或讀不懂為 null。
+  Object? readPlaneReference() {
+    final raw = _prefs.getString(_planeReference);
+    if (raw == null) return null;
+    try {
+      return jsonDecode(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> writePlaneReference(List<Object?>? markers) => markers == null
+      ? _prefs.remove(_planeReference)
+      : _prefs.setString(_planeReference, jsonEncode(markers));
+
+  /// 拍攝時發現相機或秤盤被移動過,還沒重做空秤校正。
+  bool readRecalibrationNeeded() =>
+      _prefs.getBool(_recalibrationNeeded) ?? false;
+
+  Future<void> writeRecalibrationNeeded(bool needed) =>
+      _prefs.setBool(_recalibrationNeeded, needed);
 
   /// 各資料集最後同步時間 (rooms / beds / meals),用於增量同步與快取有效期。
   int? lastUpdated(String dataset) => _prefs.getInt('$_syncPrefix$dataset');

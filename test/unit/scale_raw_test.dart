@@ -262,6 +262,31 @@ void main() {
       // 舊 offset 1000 → 新 5000:4000 counts × 0.01 = 40 g
       expect((entry['result'] as Map)['change_g'], closeTo(40, 1e-9));
     });
+
+    test(
+      'saveScaleCalibration logs the operator (empty when not given)',
+      () async {
+        final env = await createTestEnv();
+        addTearDown(env.dispose);
+        final hw = env.services.hardware;
+
+        await hw.saveScaleCalibration(_cal);
+        await hw.saveScaleCalibration(_cal, operator: '  王小明 ');
+
+        final entries = [
+          for (final l in File(env.calibrationLogPath).readAsLinesSync())
+            jsonDecode(l) as Map<String, Object?>,
+        ];
+        expect(entries, hasLength(2));
+        for (final e in entries) {
+          expect(e['item'], 'scale');
+          expect(e.keys, ['at', 'item', 'camera_serial', 'result', 'operator']);
+          expect((e['result'] as Map).containsKey('environment'), isFalse);
+        }
+        expect(entries[0]['operator'], '');
+        expect(entries[1]['operator'], '王小明');
+      },
+    );
   });
 
   group('CalibrationLog', () {

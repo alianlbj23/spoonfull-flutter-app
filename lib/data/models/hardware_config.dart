@@ -3,19 +3,23 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 
 import '../../config/app_constants.dart';
+import '../../l10n/l10n.dart';
 import 'scale_calibration.dart';
 
 /// 相機來源 (ARCHITECTURE.md §5.1)。機台固定用 Intel RealSense D435f 拍 RGB-D;
 /// 桌面開發與測試用「選擇圖片」。
 enum CameraSource {
   /// Intel RealSense D435f:經 deploy/realsense_bridge.py 擷取 RGB + 對齊深度圖。
-  realsense('RealSense D435f (RGB-D)'),
+  realsense,
 
   /// image_picker (Android / iOS 相機;桌面為選擇檔案),開發用。
-  picker('選擇圖片');
+  picker;
 
-  const CameraSource(this.label);
-  final String label;
+  /// 設定畫面顯示的名稱 (目前的介面語言)。
+  String get label => switch (this) {
+    CameraSource.realsense => 'RealSense D435f (RGB-D)',
+    CameraSource.picker => tr('選擇圖片'),
+  };
 
   /// 舊版設定值 (`auto` / `v4l2` / `nvargus` / `libcamera` / `folder` / `mock`)
   /// 一律轉成 RealSense;沒有存過設定 (null) 時依平台:Linux 機台 → RealSense,
@@ -105,22 +109,28 @@ class CameraSettings {
 /// 秤的連接方式。
 enum ScaleKind {
   /// 沒有秤:不送 weight_g,server 以菜單標準份量估算。
-  none('不使用秤'),
+  none,
 
   /// USB HID 秤 (USB HID POS Scale 協定,如 Dymo / Stamps.com),讀 /dev/hidrawN。
-  hid('USB HID 秤'),
+  hid,
 
   /// 序列埠秤或 HX711 + 微控制器,每行一個數值 (如 "ST,GS,  123.4 g")。
-  serial('序列埠 / HX711 (USB)'),
+  serial,
 
   /// 本機 TCP 文字串流 (HX711 直接接 GPIO 時由 deploy/spoonfull.py 的 hx711-bridge 服務提供)。
-  tcp('HX711 (GPIO bridge)'),
+  tcp,
 
   /// 模擬秤,開發與測試用。
-  mock('模擬秤');
+  mock;
 
-  const ScaleKind(this.label);
-  final String label;
+  /// 設定畫面顯示的名稱 (目前的介面語言)。
+  String get label => switch (this) {
+    ScaleKind.none => tr('不使用秤'),
+    ScaleKind.hid => tr('USB HID 秤'),
+    ScaleKind.serial => tr('序列埠 / HX711 (USB)'),
+    ScaleKind.tcp => 'HX711 (GPIO bridge)',
+    ScaleKind.mock => tr('模擬秤'),
+  };
 
   static ScaleKind parse(String? v) => ScaleKind.values.firstWhere(
     (s) => s.name == v,

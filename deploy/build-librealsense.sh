@@ -141,5 +141,5 @@ cpack -G DEB 2>/dev/null && ls -1 "$SRC_DIR"/build/*.deb || echo "   cpack 失�
 
 echo
 echo "完成 (librealsense $VERSION)。接上 D435f (USB 3 埠) 後:rs-enumerate-devices 應列出相機。"
-echo "新版 SDK 可能建議較新的相機韌體:python3 deploy/realsense_tool.py → 選單 2 查看、選單 15 更新。"
+echo "新版 SDK 可能建議較新的相機韌體:python3 deploy/realsense_tool.py → 1 (校正) → 選單 2 查看、選單 15 更新。"
 echo "再執行 python3 deploy/spoonfull.py,選「安裝 / 更新機台」安裝 App 與 realsense_bridge.py。"

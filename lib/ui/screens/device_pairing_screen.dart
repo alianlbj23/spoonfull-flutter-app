@@ -5,8 +5,10 @@ import 'package:provider/provider.dart';
 
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_theme.dart';
+import '../../l10n/l10n.dart';
 import '../../state/device_state.dart';
 import '../widgets/buttons.dart';
+import '../widgets/fit_translated_text.dart';
 
 /// 配對畫面:顯示配對碼給管理員,等管理員在網頁核准 (Device Authorization Flow)。
 ///
@@ -68,7 +70,7 @@ class _DevicePairingScreenState extends State<DevicePairingScreen>
     if (!_device.isPaired || _done || !mounted) return;
     _done = true;
     ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('配對成功')));
+        .showSnackBar(SnackBar(content: Text(tr('配對成功'))));
     Navigator.of(context).popUntil((r) => r.isFirst);
   }
 
@@ -86,20 +88,24 @@ class _DevicePairingScreenState extends State<DevicePairingScreen>
     final retryIn = device.pairingRetryIn();
     final error = device.pairingError;
     final denied = device.pairingDenied;
+    final chinese = L10n.current == AppLanguage.zhTW;
 
     final String statusText;
     final Color statusColor;
     if (denied || (error != null && code == null && retryIn == null)) {
-      statusText = error ?? '配對失敗';
+      statusText = error ?? tr('配對失敗');
       statusColor = AppColors.error;
     } else if (error != null && retryIn != null) {
-      statusText = '$error,${retryIn.inSeconds + 1} 秒後重試';
+      statusText = tr('{error},{s} 秒後重試', {
+        'error': error,
+        's': retryIn.inSeconds + 1,
+      });
       statusColor = AppColors.orangeText;
     } else if (code == null) {
-      statusText = '正在向伺服器取得配對碼…';
+      statusText = tr('正在向伺服器取得配對碼…');
       statusColor = AppColors.navy;
     } else {
-      statusText = '等待管理員核准…';
+      statusText = tr('等待管理員核准…');
       statusColor = AppColors.navy;
     }
 
@@ -108,28 +114,40 @@ class _DevicePairingScreenState extends State<DevicePairingScreen>
       body: Stack(
         children: [
           Positioned(
-            left: 0,
-            right: 0,
+            left: chinese ? 0 : 140,
+            right: chinese ? 0 : 140,
             top: 70,
-            child: Text(
-              '請在管理後台核准此機台',
-              key: const Key('pairing-title'),
-              textAlign: TextAlign.center,
-              style: AppText.size(
-                52,
-                color: AppColors.navy,
-              ).copyWith(letterSpacing: 2),
+            child: fitTranslatedText(
+              Text(
+                tr('請在管理後台核准此機台'),
+                key: const Key('pairing-title'),
+                textAlign: TextAlign.center,
+                style: AppText.size(
+                  52,
+                  color: AppColors.navy,
+                ).copyWith(letterSpacing: chinese ? 2 : 0),
+              ),
+              alignment: Alignment.center,
             ),
           ),
           Positioned(
             left: 0,
             right: 0,
             top: 150,
-            child: Text(
-              code == null ? '請到管理後台「機台管理」輸入下方的配對碼' : '請到管理後台「機台管理」輸入:$code',
-              key: const Key('pairing-hint'),
-              textAlign: TextAlign.center,
-              style: AppText.size(26, color: AppColors.navy),
+            height: chinese ? null : 52,
+            child: Padding(
+              padding: EdgeInsets.symmetric(horizontal: chinese ? 0 : 32),
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: Text(
+                  code == null
+                      ? tr('請到管理後台「機台管理」輸入下方的配對碼')
+                      : tr('請到管理後台「機台管理」輸入:{code}', {'code': code}),
+                  key: const Key('pairing-hint'),
+                  textAlign: TextAlign.center,
+                  style: AppText.size(chinese ? 26 : 21, color: AppColors.navy),
+                ),
+              ),
             ),
           ),
           Positioned(
@@ -152,13 +170,17 @@ class _DevicePairingScreenState extends State<DevicePairingScreen>
                         color: AppColors.navy,
                       ),
                     )
-                  : Text(
-                      code,
-                      key: const Key('pairing-code'),
-                      style: AppText.size(
-                        104,
-                        color: AppColors.navy,
-                      ).copyWith(letterSpacing: 8, fontWeight: FontWeight.w700),
+                  : FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        code,
+                        key: const Key('pairing-code'),
+                        style: AppText.size(104, color: AppColors.navy)
+                            .copyWith(
+                              letterSpacing: 8,
+                              fontWeight: FontWeight.w700,
+                            ),
+                      ),
                     ),
             ),
           ),
@@ -166,26 +188,33 @@ class _DevicePairingScreenState extends State<DevicePairingScreen>
             left: 0,
             right: 0,
             top: 372,
-            child: Text(
-              left == null ? '' : '配對碼有效時間 ${_mmss(left)}',
-              key: const Key('pairing-countdown'),
-              textAlign: TextAlign.center,
-              style: AppText.size(
-                24,
-                color: AppColors.navy.withValues(alpha: 0.7),
+            child: fitTranslatedText(
+              Text(
+                left == null ? '' : tr('配對碼有效時間 {time}', {'time': _mmss(left)}),
+                key: const Key('pairing-countdown'),
+                textAlign: TextAlign.center,
+                style: AppText.size(
+                  24,
+                  color: AppColors.navy.withValues(alpha: 0.7),
+                ),
               ),
+              alignment: Alignment.center,
             ),
           ),
           Positioned(
             left: 0,
             right: 0,
             top: 412,
-            child: Text(
-              statusText,
-              key: const Key('pairing-status'),
-              textAlign: TextAlign.center,
-              maxLines: 2,
-              style: AppText.size(26, color: statusColor),
+            height: chinese ? null : 65,
+            child: SingleChildScrollView(
+              padding: EdgeInsets.symmetric(horizontal: chinese ? 0 : 32),
+              child: Text(
+                statusText,
+                key: const Key('pairing-status'),
+                textAlign: TextAlign.center,
+                maxLines: chinese ? 2 : null,
+                style: AppText.size(26, color: statusColor),
+              ),
             ),
           ),
           if (denied)
@@ -196,7 +225,7 @@ class _DevicePairingScreenState extends State<DevicePairingScreen>
               child: Center(
                 child: PrimaryButton(
                   key: const Key('pairing-restart'),
-                  label: '重新取得配對碼',
+                  label: tr('重新取得配對碼'),
                   width: 420,
                   height: 90,
                   fontSize: 36,

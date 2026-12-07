@@ -6,6 +6,8 @@ import '../../config/app_constants.dart';
 import '../../core/errors/app_exception.dart';
 import '../../core/utils/logger.dart';
 import '../../core/utils/time_utils.dart';
+import '../../l10n/l10n.dart';
+import '../../services/hardware/capture_meta.dart';
 import '../models/api_models.dart';
 import '../models/bed_data.dart';
 import '../models/meal_data.dart';
@@ -37,6 +39,9 @@ abstract class ApiRepository {
   Future<MealsResponse> fetchMeals({String? placeId});
 
   Future<MealRecordResult> uploadMealRecord(MealRecordUpload upload);
+
+  /// 空秤校正 / 每日檢查:server 當場算完回 `ok` / `failed` 與原因。
+  Future<CalibrationResult> uploadCalibration(CalibrationUpload upload);
 
   /// 伺服器是否可連線 (`api/machine/health/`,舊版 server 退回舊做法)。
   Future<bool> ping();
@@ -127,9 +132,9 @@ class HttpApiRepository implements ApiRepository {
     final file = File(upload.imagePath);
     // 照片不見了重試也沒用;其他 I/O 錯誤 (暫時讀不到) 會照常重試。
     if (!await file.exists()) {
-      throw const AppException(
+      throw AppException(
         AppErrorType.localValidation,
-        '照片檔案不存在,無法上傳',
+        tr('照片檔案不存在,無法上傳'),
         code: 'IMAGE_MISSING',
       );
     }
@@ -144,27 +149,20 @@ class HttpApiRepository implements ApiRepository {
         mimeType: ext == '.png' ? 'image/png' : 'image/jpeg',
       ),
     ];
-    // RealSense 深度圖:`depth` (16-bit PNG, mm) 與 `depth_meta` (內參等 JSON 字串)。
-    // 深度檔不見了只送 RGB (照片才是必要欄位)。
-    final depthPath = upload.depthPath;
-    if (depthPath != null) {
-      final depthFile = File(depthPath);
-      if (await depthFile.exists()) {
-        files.add(
-          UploadPart(
-            field: 'depth',
-            bytes: await depthFile.readAsBytes(),
-            fileName: p.basename(depthPath),
-            mimeType: 'image/png',
-          ),
-        );
-        final metaPath = upload.depthMetaPath;
-        if (metaPath != null && await File(metaPath).exists()) {
-          fields['depth_meta'] = await File(metaPath).readAsString();
-        }
-      } else {
-        Log.i('record ${upload.clientRecordId}: depth file missing, RGB only');
-      }
+    // RealSense:`depth` (原始深度 16-bit PNG 檔) 與 `capture_meta` (JSON 文字),一起送才有用。
+    // 有深度的紀錄不送沒有深度的照片:深度檔或 meta 不見 / 壞掉 / 是舊版格式 → 不上傳,
+    // 這筆標成失敗、請使用者重拍 (重試也沒用,所以不是可重試的錯誤)。
+    final depth = await _depthParts(upload.depthPath, upload.depthMetaPath);
+    if (depth != null) {
+      files.add(depth.$1);
+      fields['capture_meta'] = depth.$2;
+    } else if (upload.depthPath != null) {
+      Log.e('record ${upload.clientRecordId}: depth unusable, not uploaded');
+      throw AppException(
+        AppErrorType.localValidation,
+        tr('這張照片的深度資料遺失,請重拍'),
+        code: 'DEPTH_MISSING',
+      );
     }
     final data = await _client.postMultipart(
       AppConstants.mealRecordPath,
@@ -180,6 +178,60 @@ class HttpApiRepository implements ApiRepository {
         'bed_mismatch=${result.bedMismatch}',
       );
     }
+    return result;
+  }
+
+  /// 讀深度檔與 `capture_meta`。meta 必須是 schema 1.x 的 capture_meta
+  /// (舊版 App 留在佇列裡的是「對齊到彩色、單位 mm」的舊格式,不能當成原始深度送出)。
+  static Future<(UploadPart, String)?> _depthParts(
+    String? depthPath,
+    String? metaPath,
+  ) async {
+    if (depthPath == null || metaPath == null) return null;
+    final depthFile = File(depthPath), metaFile = File(metaPath);
+    if (!await depthFile.exists() || !await metaFile.exists()) return null;
+    final meta = await metaFile.readAsString();
+    if (!CaptureMeta.isUploadable(meta)) return null;
+    return (
+      UploadPart(
+        field: 'depth',
+        bytes: await depthFile.readAsBytes(),
+        fileName: p.basename(depthPath),
+        mimeType: 'image/png',
+      ),
+      meta,
+    );
+  }
+
+  @override
+  Future<CalibrationResult> uploadCalibration(CalibrationUpload upload) async {
+    final image = File(upload.imagePath);
+    final depth = await _depthParts(upload.depthPath, upload.captureMetaPath);
+    if (!await image.exists() || depth == null) {
+      throw AppException(
+        AppErrorType.localValidation,
+        tr('校正照片不完整,請重拍'),
+        code: 'IMAGE_MISSING',
+      );
+    }
+    final data = await _client.postMultipart(
+      AppConstants.calibrationPath,
+      fields: {...upload.fields, 'capture_meta': depth.$2},
+      files: [
+        UploadPart(
+          field: 'image',
+          bytes: await image.readAsBytes(),
+          fileName: p.basename(upload.imagePath),
+          mimeType: 'image/png',
+        ),
+        depth.$1,
+      ],
+    );
+    final result = CalibrationResult.fromJson(data);
+    Log.i(
+      '${upload.kind.wire} ${upload.clientRecordId} → ${result.calibrationId}: '
+      '${result.status}${result.reason == null ? '' : ' (${result.reason})'}',
+    );
     return result;
   }
 

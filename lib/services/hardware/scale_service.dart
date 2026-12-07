@@ -9,6 +9,7 @@ import '../../core/utils/logger.dart';
 import '../../data/models/hardware_config.dart';
 import '../../data/models/scale_calibration.dart';
 import '../../data/models/weight_reading.dart';
+import '../../l10n/l10n.dart';
 import 'scale_calibration.dart';
 
 /// 秤的資料來源:每次呼叫 [readings] 開啟裝置並持續輸出讀數,取消訂閱時關閉。
@@ -24,9 +25,9 @@ abstract class ScaleReader {
 
   /// 原始 counts 串流 (秤校正精靈與歸零用);不支援的秤丟錯誤。
   Stream<double> rawCounts() => Stream.error(
-    const AppException(
+    AppException(
       AppErrorType.localValidation,
-      '這種秤沒有原始讀數,不能做秤校正',
+      tr('這種秤沒有原始讀數,不能做秤校正'),
       code: 'SCALE_NO_RAW',
     ),
   );
@@ -55,7 +56,7 @@ class NoScaleReader extends ScaleReader {
   Stream<WeightReading> readings() => const Stream.empty();
 
   @override
-  String get description => '未設定秤';
+  String get description => tr('未設定秤');
 }
 
 /// 模擬秤:先給幾筆晃動的讀數,再穩定在 [grams]。
@@ -71,7 +72,7 @@ class MockScaleReader extends ScaleReader {
   final int unstableReadings;
 
   @override
-  String get description => '模擬秤 (${grams.toStringAsFixed(0)} g)';
+  String get description => tr('模擬秤 ({g} g)', {'g': grams.toStringAsFixed(0)});
 
   @override
   Stream<WeightReading> readings() async* {
@@ -101,7 +102,7 @@ class HidScaleReader extends ScaleReader {
   final String devicePath;
 
   @override
-  String get description => 'USB HID 秤 $devicePath';
+  String get description => tr('USB HID 秤 {path}', {'path': devicePath});
 
   @override
   Stream<WeightReading> readings() async* {
@@ -109,7 +110,7 @@ class HidScaleReader extends ScaleReader {
     if (!await file.exists()) {
       throw AppException(
         AppErrorType.localValidation,
-        '找不到秤 ($devicePath),請確認 USB 已接上',
+        tr('找不到秤 ({path}),請確認 USB 已接上', {'path': devicePath}),
         code: 'SCALE_UNAVAILABLE',
       );
     }
@@ -216,9 +217,20 @@ class LineScaleReader extends ScaleReader {
   bool get isTcp => host != null;
 
   @override
-  String get description =>
-      (isTcp ? 'HX711 bridge $host:$port' : '序列埠 $devicePath @ $baudRate') +
-      (calibration == null ? '' : ' (已校正)');
+  String get description {
+    if (isTcp) {
+      return calibration == null
+          ? 'HX711 bridge $host:$port'
+          : tr('HX711 bridge {host}:{port} (已校正)', {
+              'host': host,
+              'port': port,
+            });
+    }
+    final args = {'path': devicePath, 'baud': baudRate};
+    return calibration == null
+        ? tr('序列埠 {path} @ {baud}', args)
+        : tr('序列埠 {path} @ {baud} (已校正)', args);
+  }
 
   @override
   bool get supportsRawCounts => true;
@@ -253,7 +265,11 @@ class LineScaleReader extends ScaleReader {
       } on Object catch (e) {
         throw AppException(
           AppErrorType.localValidation,
-          '無法連線到秤的服務 ($host:$port): $e',
+          tr('無法連線到秤的服務 ({host}:{port}): {error}', {
+            'host': host,
+            'port': port,
+            'error': e,
+          }),
           code: 'SCALE_UNAVAILABLE',
         );
       }
@@ -264,7 +280,7 @@ class LineScaleReader extends ScaleReader {
       if (!await file.exists()) {
         throw AppException(
           AppErrorType.localValidation,
-          '找不到秤 ($devicePath),請確認 USB 已接上',
+          tr('找不到秤 ({path}),請確認 USB 已接上', {'path': devicePath}),
           code: 'SCALE_UNAVAILABLE',
         );
       }
@@ -408,7 +424,7 @@ class ScaleService {
     late final StreamSubscription<WeightReading> sub;
     final timer = Timer(timeout, () {
       if (!completer.isCompleted) {
-        completer.complete(last?.copyWith(stable: false));
+        completer.complete(_withSpread(last, recent)?.copyWith(stable: false));
       }
     });
 
@@ -431,14 +447,16 @@ class ScaleService {
         if (stable != null) {
           finish(stable);
         } else if (deviceStable >= 3) {
-          finish(r.copyWith(stable: true));
+          finish(_withSpread(r, recent)!.copyWith(stable: true));
         }
       },
       onError: (Object e) {
         if (!completer.isCompleted) completer.completeError(e);
       },
       onDone: () {
-        if (!completer.isCompleted) completer.complete(last);
+        if (!completer.isCompleted) {
+          completer.complete(_withSpread(last, recent));
+        }
       },
     );
     try {
@@ -456,6 +474,29 @@ class ScaleService {
         const Duration(seconds: 1),
         onTimeout: () => Log.i('scale: device did not release in time'),
       );
+
+  /// 把 [recent] 這段讀數的筆數與標準差掛到 [r] 上 (`capture_meta.scale`)。
+  static WeightReading? _withSpread(
+    WeightReading? r,
+    List<WeightReading> recent,
+  ) {
+    if (r == null || recent.isEmpty) return r;
+    return r.copyWith(samples: recent.length, stdG: stdOf(recent));
+  }
+
+  /// 母體標準差 (g)。
+  static double stdOf(List<WeightReading> readings) {
+    if (readings.isEmpty) return 0;
+    final mean =
+        readings.fold<double>(0, (s, r) => s + r.grams) / readings.length;
+    final variance =
+        readings.fold<double>(
+          0,
+          (s, r) => s + (r.grams - mean) * (r.grams - mean),
+        ) /
+        readings.length;
+    return math.sqrt(variance);
+  }
 
   /// 純函式:最近 [window] 筆的最大最小差 ≤ [toleranceG] → 回傳平均值 (穩定)。
   static WeightReading? detectStable(
@@ -477,6 +518,8 @@ class ScaleService {
       stable: true,
       at: tail.last.at ?? DateTime.now(),
       raw: tail.last.raw,
+      samples: tail.length,
+      stdG: stdOf(tail),
     );
   }
 }
@@ -566,9 +609,9 @@ extension ScaleCalibrationOps on ScaleService {
     final current = base ?? settings;
     final cal = current.calibration;
     if (cal == null || !current.supportsCalibration) {
-      throw const AppException(
+      throw AppException(
         AppErrorType.localValidation,
-        '秤尚未校正,請先在硬體設定做「秤校正」',
+        tr('秤尚未校正,請先在硬體設定做「秤校正」'),
         code: 'SCALE_NOT_CALIBRATED',
       );
     }
@@ -578,9 +621,9 @@ extension ScaleCalibrationOps on ScaleService {
           AppConstants.scaleStableToleranceG / cal.slopeGPerCount.abs(),
     );
     if (zero == null) {
-      throw const AppException(
+      throw AppException(
         AppErrorType.localValidation,
-        '秤的讀數不穩定,請清空秤盤、不要碰觸後再按歸零',
+        tr('秤的讀數不穩定,請清空秤盤、不要碰觸後再按歸零'),
         code: 'SCALE_UNSTABLE',
       );
     }

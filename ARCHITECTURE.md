@@ -73,11 +73,12 @@
 | 選病房 → 床位 → 菜色 → 餐前／餐後 → 拍照 → 上傳 | 已有 | |
 | 離線佇列、重試（1s → 5s → 30s → 5m，之後每 30m 直到成功） | 已有 | 以錯誤信封的 `retryable` 為準；舊版 server 沒給時只有 4xx 錯誤信封（408 / 429 除外）不重試，代理回的 HTML 一律重試；遵守 `Retry-After`，見 §6.3 與 docs/API.md §3.3 |
 | 配對、token 儲存 | 已有 | Device Authorization Flow：機台顯示配對碼，管理員在網頁核准，機台輪詢拿 token（docs/API.md §4.1）。Linux kiosk 沒有 keyring 時自動改用檔案儲存（權限 600） |
-| 相機擷取 (RGB-D) | 已有 | Intel RealSense D435f：`deploy/realsense_bridge.py`（pyrealsense2）輸出彩色無損 PNG + 原始（未對齊）深度 16-bit PNG + meta（`spoonfull-rgbd/2`：深度 / 彩色內參、外參、實際套用的相機設定，見 docs/REALSENSE_CLIENT_SPEC.md §1），上傳欄位 `depth` / `depth_meta`。拍照畫面先顯示相機即時畫面（bridge `--preview` 串流），按快門才拍。開發用「選擇圖片」（無深度） |
-| 秤重 | 已有 | 自動讀取秤的數值（USB HID 秤、序列埠秤或 HX711 load cell），餐前餐後各一次，隨照片上傳 |
+| 相機擷取 (RGB-D) | 已有 | Intel RealSense D435f：`deploy/realsense_bridge.py`（pyrealsense2）輸出彩色無損 PNG（1280×720）+ 原始（未對齊）深度 16-bit PNG（848×480，15 幀逐像素中位數）+ meta（`spoonfull-rgbd/2`：深度 / 彩色內參、外參、實際套用的相機設定，見 docs/REALSENSE_CLIENT_SPEC.md §1）。App 把 meta 組成 `capture_meta`（schema 1.0），上傳欄位 `depth`（檔案）/ `capture_meta`（JSON 文字）；對齊、濾波、體積計算都在 server。拍照畫面先顯示相機即時畫面（bridge `--preview` 串流），按快門才拍。開發用「選擇圖片」（無深度） |
+| 秤重 | 已有 | 自動讀取秤的數值（USB HID 秤、序列埠秤或 HX711 load cell），餐前餐後各一次，隨照片上傳。有秤時等讀數穩定才拍；`edge_result.weight_source` 標明來源（`scale` / `manual` / `dummy` 秤到貨前的假值 / `none`） |
+| 空秤校正、每日檢查 | 已有（server 端待做） | RealSense 機台拍空秤盤上傳 `api/machine/calibrations/`，server 當場算世界座標並回合格 / 不合格（§6.4.1、docs/REALSENSE_CLIENT_SPEC.md §4） |
 | 拍照品質檢查 | 已有 | 純 CPU：過暗、過亮、模糊（Laplacian 變異數）、餐盒不在畫面 → 提示重拍 |
-| 壓縮 | 已有 | 長邊 1280、JPEG 品質 80 |
-| 上傳欄位 | 已有 | `weight_g`、`client_record_id`（見 §6.4） |
+| 壓縮 | 已有 | 只有「選擇圖片」：長邊 1280、JPEG 品質 80。RealSense 的彩色 PNG 原檔上傳（尺寸一變內參就對不上） |
+| 上傳欄位 | 已有 | `weight_g`、`client_record_id`、`depth`、`capture_meta`（見 §6.4） |
 | 推播 | 已有 | `api/machine/ws/` 收到 `data_changed` 立刻重抓，見 §6.6 |
 | 自動更新 | 已有 | 每次 push 到 `main` 由 CI 發佈；新版啟動失敗時自動退回上一版（`docs/DEPLOY_NOTES.md` §4） |
 
@@ -137,7 +138,9 @@
 
 | 欄位 | 來源 | server 處理 |
 |---|---|---|
-| `image` | 相機 | JPEG/PNG，≤ 5 MB |
+| `image` | 相機 | JPEG/PNG，≤ 5 MB。RealSense 機台是 1280×720 無損 PNG 原檔，原樣保存，不轉檔、不縮放 |
+| **`depth`**（選填） | RealSense | 原始深度 848×480、16-bit 單通道 PNG（未對齊；公尺 = 值 × `capture_meta.depth.depth_scale_m`；0 = 量不到），原樣保存 |
+| **`capture_meta`**（選填，JSON 文字） | RealSense bridge + App | 相機參數（schema 1.0：兩組內參、`depth_to_color` 外參、depth scale、序號、韌體、軟體版本、秤的穩定資訊），存進 JSON 欄位。與 `depth` 一起出現；檢查不通過（尺寸不符、缺欄位）時照片照收，標 `depth_status=missing / invalid`，改走面積流程 |
 | `bed_id`、`patient_id` | 同步的床位表 | 兩者對不上但 `patient_id` 是有效住民 → 照收，回 `bed_mismatch: true`；住民不存在 → 422 |
 | `meal_id`、`meal_time_slot` | 同步的今日菜單 | 菜色沒排給這位住民 → **照收，標記 `assignment_mismatch=True`**，不拒絕（現場照片拒了就沒了） |
 | `before_after` | 操作者選 | `before` → `meal_phase='前'`，`after` → `'後'` |
@@ -148,9 +151,15 @@
 
 回應：`record_id`、`duplicate`、`assignment_mismatch`、`bed_mismatch`、`ai_status: "pending"`、`ai_result: null`。機台不等 AI 結果，結果在網頁看；兩個 mismatch 旗標會寫 log 並在紀錄詳情顯示標籤。同一住民同一餐同一天的餐後照會等餐前照上傳後才送。
 
+重拍：同一住民、同一 `meal_id`、同一 `meal_time_slot`、同一天、同一 `before_after` 又收到新的 `client_record_id` → 以 `capture_time` 最新的一筆為準，舊的標記已取代、保留備查。
+
+#### 6.4.1 `api/machine/calibrations/`（空秤校正與每日檢查）
+
+RealSense 機台拍空秤盤上傳，沒有住民、沒有菜。multipart 欄位：`kind`（`calibration` / `daily_check`）、`image`、`depth`、`capture_meta`（格式同上；`calibration` 的深度是 30 幀中位數）、`device_id`、`capture_time`、`client_record_id`（去重鍵）。server 當場算完，回 `calibration_id`、`status`（`ok` / `failed`）、`reason`、`stats`；判定不合格也回 200。機台顯示結果，不進離線佇列。之後每筆用餐紀錄由 server 自己找該機台最新一筆合格的校正，機台不帶編號。欄位與原因代碼見 docs/API.md §4.8。
+
 ### 6.5 預留欄位
 
-`edge_result`（JSON，選填）：日後若機台跑即時檢查，結果放這裡。server 現在只存不處理。
+`edge_result`（JSON）：機台端的附帶資訊。目前有 `weight_source`（`scale` / `manual` / `dummy` / `none`；只有餐前餐後都是 `scale` 才做秤 + 相機融合）、`depth_attached`、`quality_check`、照服員備註 `note_tags` / `note`。日後若機台跑即時檢查，結果也放這裡。
 
 ### 6.6 推播 `api/machine/ws/`（舊路徑 `ws/machine/` 只剩區網可用）
 

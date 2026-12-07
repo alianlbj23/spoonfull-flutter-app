@@ -339,7 +339,7 @@ class OpencvIntrinsicsLookupTest(TempConfigTest):
 
 # ---------------------------------------------------------------- --mock --once 輸出格式
 SPEC_TOP_KEYS = {"format", "bridge_version", "librealsense", "mock", "camera", "depth", "color",
-                 "depth_to_color", "captured_at", "stats"}
+                 "depth_to_color", "captured_at", "stats", "markers"}
 SPEC_CAMERA_KEYS = {"model", "name", "serial", "firmware", "usb_type", "preset", "disparity_shift",
                     "emitter_enabled", "color_auto_exposure", "color_exposure", "color_white_balance",
                     "advanced_preset_file", "health_check"}
@@ -681,6 +681,51 @@ class MockPreviewTest(unittest.TestCase):
                     proc.wait()
                 proc.stdout.close()
                 proc.stdin.close()
+
+
+class SettingsBeforeStreamingTest(unittest.TestCase):
+    def test_settings_are_applied_before_the_stream_starts(self):
+        # 實機回歸:串流中才套用設定時,preset 會失敗、depth_units 剛改完的影格內容差 10 倍
+        order = []
+        profile = mock.MagicMock()
+        profile.get_device().first_depth_sensor().get_depth_scale.return_value = 0.0001
+        args = mock.Mock(serial=None, width=1280, height=720, depth_width=848, depth_height=480)
+        with mock.patch.object(rb, "_import_np"), mock.patch.object(rb, "_import_rs"), \
+                mock.patch.object(rb, "find_devices", return_value=[mock.Mock()]), \
+                mock.patch.object(rb, "describe_device", return_value={"serial": "S1"}), \
+                mock.patch.object(rb, "intr_dict", return_value={}), \
+                mock.patch.object(rb, "apply_device_settings",
+                                  side_effect=lambda *a: order.append("settings") or {}), \
+                mock.patch.object(rb, "start_pipeline",
+                                  side_effect=lambda *a: order.append("start") or (mock.Mock(), profile)):
+            session = rb.RealSession(args, dict(rb.DEFAULT_SETTINGS))
+        self.assertEqual(order, ["settings", "start"])
+        self.assertEqual(session.depth_scale, 0.0001)
+
+
+class MarkerDepthTest(unittest.TestCase):
+    def test_mock_capture_reports_each_marker_with_its_depth(self):
+        with tempfile.TemporaryDirectory() as d:
+            paths = [str(Path(d) / n) for n in ("c.png", "d.png", "m.json")]
+            self.assertEqual(rb.main(["--mock", "--once", *paths]), 0)
+            meta = json.loads(Path(paths[2]).read_text(encoding="utf-8"))
+        markers = {m["id"]: m for m in meta["markers"]}
+        self.assertEqual(sorted(markers), [0, 1, 2, 3])
+        for m in markers.values():
+            self.assertEqual(len(m["center_px"]), 2)
+            self.assertGreater(m["points"], 100)
+            self.assertAlmostEqual(m["depth_m"], 0.4, delta=0.03)  # mock 的秤盤在 400 mm
+
+    def test_markers_with_no_depth_under_them_have_null_depth(self):
+        with tempfile.TemporaryDirectory() as d:
+            paths = [str(Path(d) / n) for n in ("c.png", "d.png", "m.json")]
+            self.assertEqual(rb.main(["--mock", "--once", *paths]), 0)
+            meta = json.loads(Path(paths[2]).read_text(encoding="utf-8"))
+            import cv2
+            rgb = cv2.cvtColor(cv2.imread(paths[0]), cv2.COLOR_BGR2RGB)
+        markers = rb.marker_depths(np, rgb, np.zeros((480, 848), dtype=np.uint16), meta)
+        self.assertEqual([m["id"] for m in markers], [0, 1, 2, 3])
+        self.assertTrue(all(m["depth_m"] is None and m["points"] == 0 for m in markers))
 
 
 if __name__ == "__main__":

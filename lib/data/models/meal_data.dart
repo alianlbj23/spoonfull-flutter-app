@@ -1,18 +1,29 @@
 import 'dart:convert';
 
 import '../../core/utils/time_utils.dart';
+import '../../l10n/l10n.dart';
 
 enum MealType {
-  breakfast('早餐'),
-  lunch('午餐'),
-  dinner('晚餐'),
-  snack('點心');
+  breakfast,
+  lunch,
+  dinner,
+  snack;
 
-  const MealType(this.label);
-  final String label;
+  /// 畫面上的名稱 (目前語言)。
+  String get label => switch (this) {
+    MealType.breakfast => tr('早餐'),
+    MealType.lunch => tr('午餐'),
+    MealType.dinner => tr('晚餐'),
+    MealType.snack => tr('點心'),
+  };
 
   /// 票券直式標題用的單字:早/午/晚/點。
-  String get shortLabel => label.substring(0, 1);
+  String get shortLabel => switch (this) {
+    MealType.breakfast => tr('早'),
+    MealType.lunch => tr('午'),
+    MealType.dinner => tr('晚'),
+    MealType.snack => tr('點'),
+  };
 
   static MealType parse(String? value) => MealType.values.firstWhere(
     (t) => t.name == value,
