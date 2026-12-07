@@ -2,7 +2,10 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../../core/utils/logger.dart';
 
 /// SQLite 快取與離線佇列 (規格 3.1.3 ~ 3.1.6)。
 class AppDatabase {
@@ -31,9 +34,51 @@ class AppDatabase {
     }
   }
 
+  static const fileName = 'spoonfull.db';
+
+  /// 資料庫檔的位置。
+  ///
+  /// 桌面平台 (Linux 機台) 放在使用者的 App 資料夾 (`~/.local/share/<app id>/`,
+  /// 和 token、log 同一處)。sqflite FFI 預設的位置是「執行時的工作目錄」底下的
+  /// `.dart_tool/sqflite_common_ffi/databases/`,也就是安裝資料夾裡面:重新安裝會把
+  /// 拍攝紀錄和還沒上傳的佇列一起換掉,從不同資料夾啟動還會各用各的資料庫。
+  ///
+  /// 新位置還沒有檔案、舊位置有 → 先把舊的複製過來 (舊檔留著不刪)。複製失敗就繼續用舊位置,
+  /// 不讓 App 因此開不起來或看起來資料不見。
+  static Future<String> defaultPath({
+    Future<Directory> Function()? supportDirectory,
+    String? legacyPath,
+  }) async {
+    initFactory();
+    final legacy = legacyPath ?? p.join(await getDatabasesPath(), fileName);
+    if (kIsWeb ||
+        !(Platform.isLinux || Platform.isWindows || Platform.isMacOS)) {
+      return legacy;
+    }
+    try {
+      final dir = await (supportDirectory ?? getApplicationSupportDirectory)();
+      await dir.create(recursive: true);
+      final target = p.join(dir.path, fileName);
+      if (!File(target).existsSync() && File(legacy).existsSync()) {
+        // SQLite 的附屬檔 (還沒併回主檔的寫入) 先複製,主檔最後才出現在新位置。
+        for (final suffix in const ['-wal', '-shm', '-journal']) {
+          final side = File('$legacy$suffix');
+          if (side.existsSync()) await side.copy('$target$suffix');
+        }
+        await File(legacy).copy('$target.tmp');
+        await File('$target.tmp').rename(target);
+        Log.i('database moved from $legacy to $target');
+      }
+      return target;
+    } on Object catch (e) {
+      Log.e('database: cannot use the app data folder, staying at $legacy', e);
+      return legacy;
+    }
+  }
+
   static Future<AppDatabase> open({String? path}) async {
     initFactory();
-    final dbPath = path ?? p.join(await getDatabasesPath(), 'spoonfull.db');
+    final dbPath = path ?? await defaultPath();
     final db = await openDatabase(
       dbPath,
       version: _version,

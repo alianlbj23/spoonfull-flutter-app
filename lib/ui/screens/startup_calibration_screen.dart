@@ -12,6 +12,7 @@ import '../../services/hardware/bridge_protocol.dart';
 import '../../services/hardware/camera_service.dart';
 import '../../state/hardware_state.dart';
 import '../widgets/buttons.dart';
+import '../widgets/work_progress.dart';
 
 /// 每次開 App 都要做的空秤校正,一步一步帶著做:
 ///
@@ -36,6 +37,9 @@ class StartupCalibrationScreen extends StatefulWidget {
   /// 相機有畫面卻這麼久沒回報標記 → 這台相機不會偵測標記 (舊版擷取程式、
   /// OpenCV 沒有 aruco 模組),改請使用者自己確認,不然會永遠卡在這一步。
   static const markerInfoTimeout = Duration(seconds: 5);
+
+  /// 拍 30 幀空秤盤大概要這麼久 (進度條的拍攝段用;相機不回報拍到第幾幀)。
+  static const captureEstimate = Duration(seconds: 8);
 
   /// 超過這麼久沒有新的標記回報,就不再相信上一次的結果。
   static const markersStaleAfter = Duration(seconds: 3);
@@ -439,16 +443,15 @@ class _StartupCalibrationScreenState extends State<StartupCalibrationScreen> {
     child: Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        const SizedBox.square(
-          dimension: 72,
-          child: CircularProgressIndicator(strokeWidth: 6),
-        ),
-        const SizedBox(height: 24),
         Text(
           tr('校正中,請不要碰秤盤和相機'),
           key: const Key('startup-progress'),
           textAlign: TextAlign.center,
           style: AppText.size(36, color: AppColors.navy),
+        ),
+        const SizedBox(height: 28),
+        const WorkProgress(
+          captureEstimate: StartupCalibrationScreen.captureEstimate,
         ),
       ],
     ),

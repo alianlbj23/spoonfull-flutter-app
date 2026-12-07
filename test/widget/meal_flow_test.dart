@@ -209,7 +209,6 @@ void main() {
     ) async {
       final c = await _setup(tester, noMenu: true);
       await _pumpConfirm(tester, c, phase);
-      expect(find.byKey(const Key('menu-pending-hint')), findsOneWidget);
       await tester.tap(find.byKey(const Key('upload')));
       await _pumpUntil(tester, find.byKey(const Key('upload-result-message')));
       expect(_text(tester, 'upload-result-message'), '上傳成功');
@@ -255,6 +254,9 @@ void main() {
       expect(find.byKey(const Key('spill-reminder')), findsNothing);
 
       expect(c.api.uploads, hasLength(1));
+      // 有菜單也不選膳食:不帶 meal_id,由 server 依當天菜單判定。
+      expect(find.text('膳食'), findsNothing);
+      expect(c.api.uploads.single.fields.containsKey('meal_id'), isFalse);
       final edge = c.api.uploads.single.edgeResult!;
       expect(edge['note_tags'], ['hard_to_chew', 'spilled']);
       expect(edge['note'], '只喝了湯');
@@ -398,7 +400,7 @@ void main() {
     await _teardown(tester, c);
   });
 
-  testWidgets('餐前 is blocked once 餐後 exists for the same meal and slot', (
+  testWidgets('餐前 after 餐後: asks first, then uploads and voids the 餐後', (
     tester,
   ) async {
     final c = await _setup(tester);
@@ -407,28 +409,94 @@ void main() {
     );
     await _pumpConfirm(tester, c, MealPhase.before);
 
-    // 進畫面就看得到原因;按上傳也不會送出
-    expect(_text(tester, 'upload-error'), '這一餐已經拍過餐後,不能再重拍餐前');
-    await _tap(tester, 'upload');
-    await _settle(tester, 10);
-    expect(find.byKey(const Key('upload-result-message')), findsNothing);
-    expect(_text(tester, 'upload-error'), '這一餐已經拍過餐後,不能再重拍餐前');
-    expect(c.api.uploads, isEmpty);
+    // 進畫面就先提醒 (不是錯誤,上傳鍵可以按)
+    expect(find.byKey(const Key('before-voids-after')), findsOneWidget);
+    expect(find.byKey(const Key('upload-error')), findsNothing);
 
-    // 換成別的時段 (那一餐還沒拍餐後) 就可以上傳
-    final other = c.state.timeSlots.firstWhere(
-      (s) => s.timeSlotId != c.slot.timeSlotId,
+    // 按上傳先問;取消就什麼都不動
+    await _tap(tester, 'upload');
+    expect(find.byKey(const Key('void-after-dialog')), findsOneWidget);
+    await _tap(tester, 'void-after-cancel');
+    expect(find.byKey(const Key('void-after-dialog')), findsNothing);
+    expect(c.api.uploads, isEmpty);
+    var saved = await tester.runAsync(
+      () => c.state.recordsFor(c.bed.bedId, DateTime.now()),
     );
-    await tester.tap(
-      find.text('${other.inferredMealType.label} ${other.timeSlotName}'),
+    expect(saved!.single.beforeAfter, MealPhase.after);
+
+    // 確定 → 餐前上傳,原本的餐後從本機消失 (要重拍)
+    await _tap(tester, 'upload');
+    await _tap(tester, 'void-after-ok');
+    await _pumpUntil(tester, find.byKey(const Key('upload-result-message')));
+    expect(c.api.uploads.single.beforeAfter, 'before');
+    saved = await tester.runAsync(
+      () => c.state.recordsFor(c.bed.bedId, DateTime.now()),
     );
-    await _settle(tester, 2);
-    if (c.state.defaultMealFor(other, patientId: c.bed.patientId) != null) {
-      expect(find.byKey(const Key('upload-error')), findsNothing);
-      await tester.tap(find.byKey(const Key('upload')));
-      await _pumpUntil(tester, find.byKey(const Key('upload-result-message')));
-      expect(c.api.uploads.single.mealTimeSlot, other.timeSlotId);
-    }
+    expect(saved!.single.beforeAfter, MealPhase.before);
+    await _teardown(tester, c);
+  });
+
+  testWidgets('餐前 after a queued 餐後: the queued 餐後 is never sent', (
+    tester,
+  ) async {
+    final c = await _setup(tester, online: false);
+    // 離線拍的餐後還在佇列裡,接著重拍餐前。
+    await tester.runAsync(() async {
+      final after = c.record(MealPhase.after);
+      await c.env.services.queue.enqueueMealRecord(
+        localId: after.localId,
+        upload: c.env.services.records.uploadFor(after, 'dev'),
+        record: after,
+      );
+    });
+    expect(
+      await tester.runAsync(c.env.services.storage.getQueueItems),
+      hasLength(1),
+    );
+
+    await _pumpConfirm(tester, c, MealPhase.before);
+    await _tap(tester, 'upload');
+    await _tap(tester, 'void-after-ok');
+    await _pumpUntil(tester, find.byKey(const Key('upload-result-message')));
+
+    final queue = await tester.runAsync(c.env.services.storage.getQueueItems);
+    expect(queue!.single.requestData['before_after'], 'before');
+    final saved = await tester.runAsync(
+      () => c.state.recordsFor(c.bed.bedId, DateTime.now()),
+    );
+    expect(saved!.single.beforeAfter, MealPhase.before);
+    await _teardown(tester, c);
+  });
+
+  testWidgets('餐後 retake is not asked about and keeps the 餐前', (
+    tester,
+  ) async {
+    final c = await _setup(tester);
+    await tester.runAsync(
+      () => c.env.services.storage.saveRecord(c.record(MealPhase.before)),
+    );
+    await _settle(tester);
+    await tester.runAsync(
+      () => c.env.services.storage.saveRecord(
+        c.record(MealPhase.after, id: 'existing-after'),
+      ),
+    );
+    await _settle(tester);
+    await _pumpConfirm(tester, c, MealPhase.after);
+    expect(find.byKey(const Key('before-voids-after')), findsNothing);
+    await tester.tap(find.byKey(const Key('upload')));
+    await _pumpUntil(tester, find.byKey(const Key('upload-result-message')));
+    expect(find.byKey(const Key('void-after-dialog')), findsNothing);
+    expect(c.api.uploads.single.beforeAfter, 'after');
+    final saved = await tester.runAsync(
+      () => c.state.recordsFor(c.bed.bedId, DateTime.now()),
+    );
+    // 舊的餐後留著 (server 以最新的為準),餐前也還在。
+    expect(saved!.map((r) => r.beforeAfter.name).toList()..sort(), [
+      'after',
+      'after',
+      'before',
+    ]);
     await _teardown(tester, c);
   });
 
@@ -457,7 +525,7 @@ void main() {
     await _teardown(tester, c);
   });
 
-  testWidgets('phase screen labels 重拍 and warns before a blocked 餐前', (
+  testWidgets('phase screen labels 重拍 and warns that 餐前 voids the 餐後', (
     tester,
   ) async {
     final c = await _setup(tester);
@@ -487,7 +555,7 @@ void main() {
     await _settle(tester);
     expect(find.text('重拍餐後'), findsOneWidget);
 
-    // 已拍過餐後:按餐前先說明不能重拍
+    // 已拍過餐後:按餐前先提醒餐後會作廢
     await _tap(tester, 'phase-before');
     expect(find.byKey(const Key('before-blocked')), findsOneWidget);
     expect(find.text('確認放入餐點後進行下一步'), findsNothing);

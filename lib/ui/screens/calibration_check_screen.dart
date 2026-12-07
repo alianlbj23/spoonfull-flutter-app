@@ -12,6 +12,7 @@ import '../../state/hardware_state.dart';
 import '../widgets/buttons.dart';
 import '../widgets/fit_translated_text.dart';
 import '../widgets/pill_field.dart';
+import '../widgets/work_progress.dart';
 
 /// 空秤校正與每日檢查共用的流程 (《RealSense 便當攝食量測實驗流程》3-1、3-4、每天開機檢查):
 /// 拍攝前確認 (可順手記操作人員與當天溫濕度) → (秤歸零) → 拍空秤盤上傳 →
@@ -399,11 +400,6 @@ class _CalibrationCheckScreenState extends State<CalibrationCheckScreen> {
   Widget _running() => Column(
     mainAxisAlignment: MainAxisAlignment.center,
     children: [
-      const SizedBox.square(
-        dimension: 72,
-        child: CircularProgressIndicator(color: AppColors.navy, strokeWidth: 7),
-      ),
-      const SizedBox(height: 28),
       Text(
         _taring
             ? tr('秤歸零中,請勿碰觸秤盤…')
@@ -414,6 +410,23 @@ class _CalibrationCheckScreenState extends State<CalibrationCheckScreen> {
         textAlign: TextAlign.center,
         style: AppText.size(32, color: AppColors.navy),
       ),
+      const SizedBox(height: 28),
+      if (_taring)
+        const SizedBox.square(
+          dimension: 56,
+          child: CircularProgressIndicator(
+            color: AppColors.navy,
+            strokeWidth: 6,
+          ),
+        )
+      else
+        // 自動重新校正是第二輪拍攝上傳:換一個 key,進度條從頭開始。
+        WorkProgress(
+          key: ValueKey('calib-work-$_recalibrating'),
+          captureEstimate: Duration(
+            seconds: _isCalibration || _recalibrating ? 8 : 5,
+          ),
+        ),
       if (_tareError != null) ...[const SizedBox(height: 12), _tareNote()],
     ],
   );

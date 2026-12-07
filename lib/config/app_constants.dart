@@ -118,6 +118,11 @@ class AppConstants {
   static const int mealDepthFrames = 15;
   static const int calibrationDepthFrames = 30;
 
+  /// 開 App 比對秤盤標記時連拍幾幀 (不上傳)。和用餐照片一樣 15 幀:實機試過 5 幀,
+  /// 標記深度的雜訊到 3.7 mm (15 幀約 1.0–1.4 mm),離 5 mm 門檻太近會誤判成被移動。
+  /// 比對在歡迎畫面背景先做,多拍幾幀使用者不太會等到。
+  static const int startupCheckFrames = 15;
+
   /// 秤盤平面和上次空秤校正比,超過就算「被移動過」(lib/services/hardware/plane_drift.dart)。
   /// 5 mm:換秤盤、相機被撞都是公分等級,量測雜訊只有 0.1 mm。
   static const double planeDriftMaxDepthMm = 5.0;

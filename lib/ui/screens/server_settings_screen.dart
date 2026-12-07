@@ -12,6 +12,7 @@ import '../../state/device_state.dart';
 import '../../state/sync_state.dart';
 import '../widgets/buttons.dart';
 import '../widgets/fit_translated_text.dart';
+import '../widgets/language_dialog.dart';
 import '../widgets/numeric_keypad.dart';
 import '../widgets/pill_field.dart';
 import 'device_pairing_screen.dart';
@@ -148,6 +149,24 @@ class _ServerSettingsScreenState extends State<ServerSettingsScreen> {
       body: Stack(
         children: [
           Positioned(left: 17, top: 19, child: BackTile(onTap: _back)),
+          // 語言:沒配對、進不了主畫面選單時也要能換 (看不懂中文的人第一步就要它)。
+          Positioned(
+            right: widget.embedded ? 92 : 16,
+            top: 16,
+            child: FilledButton.tonalIcon(
+              key: const Key('settings-language'),
+              onPressed: () => showLanguageDialog(context),
+              icon: const Icon(Icons.language_rounded, size: 30),
+              label: Text(
+                L10n.current.nativeName,
+                style: AppText.size(22, color: AppColors.navy),
+              ),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, 56),
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+              ),
+            ),
+          ),
           if (widget.embedded)
             Positioned(
               right: 16,

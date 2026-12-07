@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 
@@ -83,6 +84,36 @@ class UploadPart {
   final String mimeType;
 }
 
+/// 目前這次 multipart 上傳 (用餐紀錄、校正) 已送出的比例 0–1;沒有在上傳時為 null。
+/// 到 1 之後還要等 server 回應 (校正要當場計算),回應回來才變回 null。
+/// 畫面用它畫進度條 (lib/ui/widgets/work_progress.dart)。
+final ValueNotifier<double?> uploadProgress = ValueNotifier<double?>(null);
+
+/// 邊送邊回報進度的 multipart 請求:把 body 切成小塊,每送出一塊更新 [uploadProgress]。
+class _ProgressMultipartRequest extends http.MultipartRequest {
+  _ProgressMultipartRequest(super.method, super.url);
+
+  static const _chunk = 16 * 1024;
+
+  @override
+  http.ByteStream finalize() {
+    final total = contentLength;
+    return http.ByteStream(_report(super.finalize(), total));
+  }
+
+  static Stream<List<int>> _report(Stream<List<int>> body, int total) async* {
+    var sent = 0;
+    await for (final data in body) {
+      for (var i = 0; i < data.length; i += _chunk) {
+        final end = i + _chunk < data.length ? i + _chunk : data.length;
+        yield data.sublist(i, end);
+        sent += end - i;
+        if (total > 0) uploadProgress.value = (sent / total).clamp(0.0, 1.0);
+      }
+    }
+  }
+}
+
 class ApiClient {
   ApiClient({
     required this.baseUrlProvider,
@@ -134,8 +165,8 @@ class ApiClient {
     String path, {
     required Map<String, String> fields,
     required List<UploadPart> files,
-  }) {
-    final request = http.MultipartRequest('POST', _uri(path))
+  }) async {
+    final request = _ProgressMultipartRequest('POST', _uri(path))
       ..fields.addAll(fields);
     for (final f in files) {
       request.files.add(
@@ -147,7 +178,12 @@ class ApiClient {
         ),
       );
     }
-    return _send(request, AppConstants.uploadTimeout);
+    uploadProgress.value = 0;
+    try {
+      return await _send(request, AppConstants.uploadTimeout);
+    } finally {
+      uploadProgress.value = null;
+    }
   }
 
   /// `GET api/machine/health/` (不需認證)。

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
@@ -296,12 +298,16 @@ class CalibrationService {
   void markCalibratedThisSession([bool done = true]) =>
       _calibratedThisSession = done;
 
-  /// 開 App 時拍一張空秤盤,把 4 個 ArUco 標記和上次合格的空秤校正比
-  /// ([PlaneDrift]):沒有偏移就放行 (之後 [startupCalibrationDue] 為 false),
-  /// 否則回傳要重做空秤校正的原因。只在機台上比對,不上傳、不需要連線。
+  /// 開 App 時拍一張,把秤盤的 ArUco 標記和上次合格的空秤校正比 ([PlaneDrift]):
+  /// 沒有偏移就放行 (之後 [startupCalibrationDue] 為 false),否則回傳要重做空秤校正的
+  /// 原因。只在機台上比對,不上傳、不需要連線。
   ///
-  /// 以下都算「要校正」:沒有合格的校正或沒有參考標記、之前已經記下要重新校正、
-  /// 這次沒有 4 個標記都比到 (被擋住、相機不回報標記)、位置或深度超過門檻、拍攝失敗。
+  /// 放行的條件:這張 4 個標記都偵測到、每個的畫面位置都沒超過門檻,而且至少
+  /// [startupMarkersRequired] 個有深度可比、深度也沒超過門檻。(靠近畫面邊緣的標記
+  /// 常常量不到深度,所以深度不要求 4 個都有。)
+  ///
+  /// 其他都算「要校正」:沒有合格的校正或沒有參考標記、之前已經記下要重新校正、
+  /// 有標記沒偵測到 (被擋住、相機不回報標記)、位置或深度超過門檻、拍攝失敗。
   Future<StartupPlaneCheck> checkStartupPlane() async {
     if (!startupCalibrationDue) return StartupPlaneCheck.passed;
     final reference = planeReference;
@@ -314,7 +320,7 @@ class CalibrationService {
     final CaptureResult capture;
     try {
       capture = await _hardware.captureForCalibration(
-        frames: AppConstants.mealDepthFrames,
+        frames: AppConstants.startupCheckFrames,
       );
     } on Object catch (e) {
       Log.e('startup plane check', e);
@@ -322,12 +328,23 @@ class CalibrationService {
     }
     await HardwareService.discardCapture(capture.imagePath);
     final drift = capture.planeDrift;
-    Log.i('startup plane check: $drift');
-    if (drift.moved) {
+    final shift = _maxPixelShift(reference, capture.markers);
+    Log.i(
+      'startup plane check: $drift, all markers shift='
+      '${shift?.toStringAsFixed(1) ?? 'n/a'}px',
+    );
+    final shifted =
+        shift != null && shift - AppConstants.planeDriftMaxShiftPx > 1e-9;
+    if (drift.moved || shifted) {
       await _storage.saveRecalibrationNeeded(true);
-      return StartupPlaneCheck(StartupPlaneVerdict.moved, drift: drift);
+      return StartupPlaneCheck(
+        StartupPlaneVerdict.moved,
+        // 只有沒深度的那個標記位移時 drift 本身是 same:原因就不附數字。
+        drift: drift.moved ? drift : PlaneDrift.unknown,
+      );
     }
-    if (drift.verdict != PlaneVerdict.same ||
+    if (shift == null ||
+        drift.verdict != PlaneVerdict.same ||
         drift.compared < startupMarkersRequired) {
       return StartupPlaneCheck(StartupPlaneVerdict.unknown, drift: drift);
     }
@@ -335,8 +352,26 @@ class CalibrationService {
     return StartupPlaneCheck(StartupPlaneVerdict.same, drift: drift);
   }
 
-  /// 開機比對要 4 個標記都比到才算數 (少一個就看不出秤盤有沒有轉動或傾斜)。
-  static const startupMarkersRequired = 4;
+  /// 開機比對至少要這麼多個標記有深度可比 (3 個點才看得出秤盤有沒有傾斜)。
+  static const startupMarkersRequired = 3;
+
+  /// 4 個標記 (ID 0–3) 在畫面上的最大位移 (px);參考或這張少了任何一個回 null。
+  static double? _maxPixelShift(
+    List<PlaneMarker> reference,
+    List<PlaneMarker>? current,
+  ) {
+    if (current == null) return null;
+    var worst = 0.0;
+    for (var id = 0; id <= 3; id++) {
+      final ref = reference.where((m) => m.id == id).firstOrNull;
+      final cur = current.where((m) => m.id == id).firstOrNull;
+      if (ref == null || cur == null) return null;
+      final dx = cur.x - ref.x, dy = cur.y - ref.y;
+      final d = math.sqrt(dx * dx + dy * dy);
+      if (d > worst) worst = d;
+    }
+    return worst;
+  }
 
   /// 需要提醒操作的人做每日檢查。
   bool get dailyCheckDue => applicable && !checkedToday;

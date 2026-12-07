@@ -21,6 +21,7 @@ import '../widgets/app_assets.dart';
 import '../widgets/buttons.dart';
 import '../widgets/fit_translated_text.dart';
 import '../widgets/numeric_keypad.dart';
+import '../widgets/work_progress.dart';
 import 'capture_flow.dart';
 import 'record_detail_dialog.dart';
 
@@ -49,7 +50,6 @@ class PhotoConfirmScreen extends StatefulWidget {
 
 class _PhotoConfirmScreenState extends State<PhotoConfirmScreen> {
   TimeSlot? _slot;
-  MealData? _meal;
   String? _error;
   late String _imagePath;
   String? _depthPath;
@@ -84,8 +84,9 @@ class _PhotoConfirmScreenState extends State<PhotoConfirmScreen> {
   List<LocalMealRecord> _dayRecords = const [];
   late final RecordState _records;
 
-  /// 已經拍過餐後時,不能再拍餐前的說明 (實驗流程 6-4.6)。
-  static String get beforeBlockedMessage => tr('這一餐已經拍過餐後,不能再重拍餐前');
+  /// 已經拍過餐後還重拍餐前:那張餐後會作廢 (上傳前再問一次)。
+  static String get beforeVoidsAfterMessage =>
+      tr('這一餐已經拍過餐後:上傳這張餐前後,那張餐後會作廢,要重新拍餐後');
 
   /// 這個床位拍攝當天的「缺餐後」標記:標記了的那一餐不能拍餐後。
   List<MissingAfterMark> _dayMarks = const [];
@@ -99,7 +100,6 @@ class _PhotoConfirmScreenState extends State<PhotoConfirmScreen> {
     super.initState();
     _records = context.read<RecordState>()..confirmingCapture = true;
     _slot = _records.currentTimeSlot();
-    _meal = _records.defaultMealFor(_slot, patientId: widget.bed.patientId);
     _applyCapture(widget.capture);
     if (widget.phase == MealPhase.before) _loadDayRecords();
     if (widget.phase == MealPhase.after) _loadDayMarks();
@@ -119,14 +119,14 @@ class _PhotoConfirmScreenState extends State<PhotoConfirmScreen> {
 
   /// 目前選的時段與膳食標記了缺餐後 → 這張餐後不能上傳。
   bool get _afterBlocked {
-    final slot = _slot, meal = _selectedMeal, patientId = widget.bed.patientId;
+    final slot = _slot, patientId = widget.bed.patientId;
     if (widget.phase != MealPhase.after || slot == null || patientId == null) {
       return false;
     }
     return RecordState.afterBlockedByMissingMark(
       _dayMarks,
       patientId: patientId,
-      mealId: meal?.mealId ?? '',
+      mealId: _noMealId,
       timeSlotId: slot.timeSlotId,
       day: _captureDay,
     );
@@ -143,27 +143,24 @@ class _PhotoConfirmScreenState extends State<PhotoConfirmScreen> {
     }
   }
 
-  /// 目前選的時段與膳食已經有餐後紀錄 → 這張餐前不能上傳。
+  /// 目前選的時段已經有餐後紀錄 → 上傳這張餐前會讓那張餐後作廢 (畫面先提醒)。
   bool get _beforeBlocked {
-    final slot = _slot, meal = _selectedMeal, patientId = widget.bed.patientId;
+    final slot = _slot, patientId = widget.bed.patientId;
     if (widget.phase != MealPhase.before || slot == null || patientId == null) {
       return false;
     }
     return RecordState.beforeBlockedByAfter(
       _dayRecords,
       patientId: patientId,
-      mealId: meal?.mealId ?? '',
+      mealId: _noMealId,
       timeSlotId: slot.timeSlotId,
       day: _captureDay,
     );
   }
 
-  MealData? get _selectedMeal {
-    final patientId = widget.bed.patientId;
-    final choices = _records.mealsFor(_slot, patientId: patientId);
-    return choices.where((m) => m.mealId == _meal?.mealId).firstOrNull ??
-        choices.firstOrNull;
-  }
+  /// 這個畫面不選膳食 (豬肉 / 牛肉…):server 依當天菜單自己判定,上傳不帶 `meal_id`。
+  /// 本機比對同一餐的餐前 / 餐後、缺餐後標記時,膳食一律用空字串。
+  static const _noMealId = '';
 
   Future<void> _editNote() async {
     final result = await showDialog<MealNote>(
@@ -300,21 +297,26 @@ class _PhotoConfirmScreenState extends State<PhotoConfirmScreen> {
       setState(() => _error = tr('請選擇用餐時段'));
       return;
     }
-    final meal = _selectedMeal;
+    const MealData? meal = null;
     setState(() => _error = null);
-    // 重拍規則:餐前只能在餐後拍攝之前重拍。上傳前重新查一次本機紀錄。
+    // 重拍規則:已經有餐後還重拍餐前 → 那張餐後作廢,要重拍。上傳前重新查一次
+    // 本機紀錄,有的話先問過才繼續。
+    var voidAfter = const <LocalMealRecord>[];
     if (widget.phase == MealPhase.before) {
-      final blocked = await state.beforeRetakeBlocked(
+      voidAfter = await state.afterRecordsToVoid(
         bed: widget.bed,
         meal: meal,
         slot: slot,
         day: _captureDay,
       );
       if (!mounted) return;
-      if (blocked) {
-        setState(() => _error = beforeBlockedMessage);
-        unawaited(_loadDayRecords());
-        return;
+      if (voidAfter.isNotEmpty) {
+        final proceed = await showDialog<bool>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => const VoidAfterDialog(),
+        );
+        if (proceed != true || !mounted) return;
       }
     }
     // 標記了缺餐後的一餐不能拍餐後 (要先取消標記)。上傳前重新查一次。
@@ -349,6 +351,7 @@ class _PhotoConfirmScreenState extends State<PhotoConfirmScreen> {
         quality: _quality,
         noteTags: _noteTags,
         note: _noteText,
+        voidAfter: voidAfter,
       );
       if (!mounted) return;
       await showDialog<void>(
@@ -369,16 +372,8 @@ class _PhotoConfirmScreenState extends State<PhotoConfirmScreen> {
   Widget build(BuildContext context) {
     final state = context.watch<RecordState>();
     final bed = widget.bed;
-    final meals = state.mealsFor(_slot, patientId: bed.patientId);
-    final selectedMeal = _selectedMeal;
     final busy = state.uploading || state.capturing || _weighing;
-    final error =
-        _error ??
-        (_beforeBlocked
-            ? beforeBlockedMessage
-            : _afterBlocked
-            ? afterBlockedMessage
-            : null);
+    final error = _error ?? (_afterBlocked ? afterBlockedMessage : null);
     final noteSummary = LocalMealRecord.describeNote(_noteTags, _noteText);
 
     // 上傳 / 拍照 / 秤重進行中不能離開:返回會刪掉正在上傳的照片。
@@ -478,7 +473,7 @@ class _PhotoConfirmScreenState extends State<PhotoConfirmScreen> {
                   const SizedBox(height: 6),
                   _Chip(label: widget.phase.label, selected: true, onTap: null),
                   const SizedBox(height: 14),
-                  // 時段或膳食很多時可以捲動,「重拍 / 上傳」固定留在底部。
+                  // 時段很多時可以捲動,「重拍 / 上傳」固定留在底部。
                   Expanded(
                     child: SingleChildScrollView(
                       child: Column(
@@ -497,32 +492,6 @@ class _PhotoConfirmScreenState extends State<PhotoConfirmScreen> {
                                   onTap: () => setState(() {
                                     _error = null;
                                     _slot = s;
-                                    _meal = state.defaultMealFor(
-                                      s,
-                                      patientId: bed.patientId,
-                                    );
-                                  }),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 14),
-                          _SectionTitle(tr('膳食')),
-                          if (_slot != null && selectedMeal == null)
-                            Text(
-                              tr('本餐無可用菜單，上傳後由伺服器判定'),
-                              key: const Key('menu-pending-hint'),
-                            ),
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: [
-                              for (final m in meals)
-                                _Chip(
-                                  label: m.mealName,
-                                  selected: m.mealId == selectedMeal?.mealId,
-                                  onTap: () => setState(() {
-                                    _error = null;
-                                    _meal = m;
                                   }),
                                 ),
                             ],
@@ -539,6 +508,24 @@ class _PhotoConfirmScreenState extends State<PhotoConfirmScreen> {
                         _planeWarning!,
                         key: const Key('plane-warning'),
                         style: AppText.size(18, color: AppColors.orangeText),
+                      ),
+                    ),
+                  if (_beforeBlocked)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Text(
+                        beforeVoidsAfterMessage,
+                        key: const Key('before-voids-after'),
+                        style: AppText.size(18, color: AppColors.orangeText),
+                      ),
+                    ),
+                  if (state.uploading)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 10),
+                      child: WorkProgress(
+                        key: Key('upload-progress'),
+                        width: double.infinity,
+                        fontSize: 20,
                       ),
                     ),
                   if (error != null)
@@ -923,6 +910,63 @@ class _Chip extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 已經拍過餐後還要上傳餐前:確認要讓那張餐後作廢。「確定」回傳 true。
+class VoidAfterDialog extends StatelessWidget {
+  const VoidAfterDialog({super.key});
+
+  @override
+  Widget build(BuildContext context) => Dialog(
+    backgroundColor: Colors.white,
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+    child: SizedBox(
+      width: 680,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              tr('餐後會作廢'),
+              key: const Key('void-after-dialog'),
+              style: AppText.size(38, color: AppColors.orangeText),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              tr('這一餐已經拍過餐後。上傳這張餐前之後,那張餐後會作廢,要重新拍餐後。\n確定要上傳嗎?'),
+              style: AppText.size(26, color: Colors.black87),
+            ),
+            const SizedBox(height: 24),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                PrimaryButton(
+                  key: const Key('void-after-cancel'),
+                  label: tr('取消'),
+                  width: 150,
+                  height: 64,
+                  fontSize: 26,
+                  background: AppColors.periwinkle,
+                  onPressed: () => Navigator.of(context).pop(false),
+                ),
+                const SizedBox(width: 12),
+                PrimaryButton(
+                  key: const Key('void-after-ok'),
+                  label: tr('確定'),
+                  width: 150,
+                  height: 64,
+                  fontSize: 26,
+                  onPressed: () => Navigator.of(context).pop(true),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 /// 備註對話框的結果:勾選的項目 ([MealNoteTag.code]) 與自由文字。
