@@ -64,8 +64,8 @@ class AppServices {
     final db = database ?? await AppDatabase.open();
     final storage = LocalStorageService(
       prefs: preferences,
-      // Linux kiosk 沒有 keyring 時自動退回檔案儲存 (ARCHITECTURE.md §5.1)。
-      tokens: tokens ?? FallbackTokenStorage(),
+      // Linux 一律存檔案,不碰 keyring (會跳密碼視窗);見 defaultTokenStorage。
+      tokens: tokens ?? defaultTokenStorage(),
       database: db,
     );
     final errors = ErrorHandlingService();

@@ -74,7 +74,7 @@ python3 deploy/spoonfull.py     # 1 安裝 / 更新機台 (App 已經在 /opt/sp
 
 - **App 紀錄檔**:info 以上的訊息與所有錯誤會寫到 `~/.local/share/com.example.spoonfull_flutter_app/logs/spoonfull.log`,超過 1 MB 改名成 `spoonfull.log.1`,只留一份舊檔。kiosk 服務的 log:選單「5 查看 App 狀態與 log」(`journalctl -u spoonfull-kiosk`)。
 - **「系統啟動失敗」**:通常是本機資料庫打不開 (磁碟滿或檔案損毀)。看紀錄檔的 `startup failed`;更新器在這個畫面仍會運作,有修正版會自動裝上。
-- **配對狀態**:kiosk 沒有 keyring,App 會自動改用 `~/.local/share/.../auth_token.json` (權限 600)。log 有 `using file storage` 即正常。
+- **配對狀態**:Linux 上 token 一律存在 `~/.local/share/.../auth_token.json` (權限 600),不用系統 keyring (keyring 沒建立或被鎖住時會跳密碼視窗,機台使用者無法處理)。2026-12-07 以前的版本若把 token 存進了 keyring,更新後要重新配對一次。
 - **找不到相機**:`rs-enumerate-devices` 沒列出 → 線材 / USB 3 埠 / 電源;有列出但 App 找不到 → 群組或 udev 規則 (重新登入、重跑安裝)。log `realsense bridge not found` 表示 bridge 檔案不在。
 - **相機沒有回應**:bridge 超過 20 秒沒回,多半是 USB 2 連線或相機被另一個程序 (`realsense-viewer`) 佔著。
 - **時間**:`capture_time` 用機台時鐘;`timedatectl status` 看 NTP 是否同步。
