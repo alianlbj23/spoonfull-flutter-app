@@ -16,7 +16,9 @@ concurrency: rs-test
 
 jobs:
   bundle:
-    runs-on: ubuntu-22.04-arm
+    # PyPI 的 aarch64 pyrealsense2 2.59.2 實際需要 GLIBC 2.38 / GLIBCXX 3.4.32 (雖然標 manylinux2014),
+    # 22.04 runner 載入失敗。機台都是新系統 (Pi OS Trixie / JetPack 7 / Ubuntu 24.04),改用 24.04 runner。
+    runs-on: ubuntu-24.04-arm
     permissions:
       contents: write
     steps:
@@ -26,39 +28,62 @@ jobs:
       - name: Runtime libraries for the smoke test
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgl1 libglib2.0-0 libusb-1.0-0
+          sudo apt-get install -y libgl1 libglib2.0-0t64 libusb-1.0-0
 
+      # 組裝與測試失敗也繼續往下,讓最後一步把輸出寫進 release 說明 (公開 API 讀得到,不用登入看 Actions log)
       - name: Assemble bundle
+        id: assemble
+        continue-on-error: true
         run: |
+          set -o pipefail
           start=$(date +%s)
-          bash spike/realsense-arm64/assemble.sh out
+          bash spike/realsense-arm64/assemble.sh out 2>&1 | tee assemble.txt
           echo "ASSEMBLE_S=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
 
       - name: Smoke test (no camera)
+        id: smoke
+        if: steps.assemble.outcome == 'success'
+        continue-on-error: true
         run: |
           set -o pipefail
           bash spike/realsense-arm64/smoke_test.sh out/spoonfull-realsense 2>&1 | tee smoke.txt
 
-      # 結果寫進 release 說明:公開 API 讀得到,不用登入看 Actions log
-      - name: Publish pre-release rs-test
+      - name: Publish pre-release rs-test (always, with logs)
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
+          ASSEMBLE: ${{ steps.assemble.outcome }}
+          SMOKE: ${{ steps.smoke.outcome }}
         run: |
+          ok=0; [ "$ASSEMBLE" = success ] && [ "$SMOKE" = success ] && ok=1
           {
-            echo "相機套件實驗 (arm64,測試用可刪除)。說明見 spike/realsense-arm64/README.md。"
+            if [ $ok = 1 ]; then echo "✅ 組裝與 smoke test 通過"; else echo "❌ 失敗:組裝 $ASSEMBLE / smoke test ${SMOKE:-未執行} (沒有附安裝檔)"; fi
             echo
-            echo "- 組裝時間:${ASSEMBLE_S} 秒"
-            echo "- 壓縮檔:$(du -h out/spoonfull-realsense-linux-arm64.tar.gz | cut -f1),解開後:$(du -sh out/spoonfull-realsense | cut -f1)"
+            echo "相機套件實驗 (arm64,測試用可刪除)。runner: ubuntu-24.04-arm,commit $GITHUB_SHA。說明見 spike/realsense-arm64/README.md。"
+            if [ $ok = 1 ]; then
+              echo
+              echo "- 組裝時間:${ASSEMBLE_S} 秒"
+              echo "- 壓縮檔:$(du -h out/spoonfull-realsense-linux-arm64.tar.gz | cut -f1),解開後:$(du -sh out/spoonfull-realsense | cut -f1)"
+            fi
             echo
             echo '```'
-            cat out/spoonfull-realsense/VERSIONS.txt
-            echo '--- smoke test'
-            cat smoke.txt
+            echo '--- assemble (最後 120 行)'
+            tail -n 120 assemble.txt 2>/dev/null || echo '(沒有輸出)'
+            echo '--- smoke test (最後 120 行)'
+            tail -n 120 smoke.txt 2>/dev/null || echo '(沒有執行)'
             echo '```'
           } > notes.md
           if gh release view rs-test >/dev/null 2>&1; then
             gh release delete rs-test --yes --cleanup-tag
           fi
-          gh release create rs-test out/spoonfull-realsense-linux-arm64.tar.gz \
+          files=()
+          [ $ok = 1 ] && files=(out/spoonfull-realsense-linux-arm64.tar.gz)
+          gh release create rs-test "${files[@]}" \
             --prerelease --latest=false --target "$GITHUB_SHA" \
             --title "相機套件實驗 arm64 (測試用,可刪除)" --notes-file notes.md
+
+      - name: Fail the job if assemble or smoke test failed
+        if: steps.assemble.outcome != 'success' || steps.smoke.outcome != 'success'
+        run: |
+          echo "::error::assemble=${{ steps.assemble.outcome }} smoke=${{ steps.smoke.outcome }} (詳細輸出在 release rs-test 的說明)"
+          exit 1

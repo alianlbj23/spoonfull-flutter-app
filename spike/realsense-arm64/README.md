@@ -2,6 +2,8 @@
 
 目的:確認 GitHub 組好的相機套件 (不在機器上編 librealsense) 能在 Pi 5 / Jetson 上抓到 D435f、拍到照片。
 
+需要較新的系統 (glibc 2.38 以上):Pi OS Trixie、JetPack 7、Ubuntu 24.04。PyPI 的 aarch64 pyrealsense2 不支援 Pi OS Bookworm / JetPack 6。
+
 組成 (版本固定,見 `assemble.sh`):可攜式 Python 3.12.16 + pyrealsense2 2.59.2.11152 (PyPI 官方 aarch64 wheel)
 + numpy 2.5.5 + opencv-python 4.14.0.94 + `deploy/realsense_bridge.py`、`realsense_tool.py` + librealsense v2.59.2 udev 規則。
 
