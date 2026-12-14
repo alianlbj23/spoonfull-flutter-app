@@ -297,11 +297,14 @@ class UpdateService {
     done?.complete();
   }
 
-  /// 等目前的檢查 / 下載 / 安裝做完。
-  Future<void> _waitForRun() async {
+  /// 等目前的檢查 / 下載 / 安裝做完,然後佔住執行權。
+  /// 確認沒人在跑與 [_beginRun] 在同一段同步程式裡:如果先回到呼叫端再佔,
+  /// 同時在等的另一個呼叫也會看到「沒人在跑」,兩個就一起跑了。
+  Future<void> _acquireRun() async {
     while (_runDone != null) {
       await _runDone!.future;
     }
+    _beginRun();
   }
 
   /// 檢查一次;有新版就下載,閒置時安裝並重新啟動。失敗只記 log,下次再試。
@@ -325,8 +328,7 @@ class UpdateService {
   /// 沒按的話,閒置時一樣會自動安裝)。自動檢查正在跑時等它做完,不會下載兩份。
   Future<UpdateCheckResult> checkNow() async {
     if (!enabled) return const UpdateCheckResult(UpdateCheckOutcome.disabled);
-    await _waitForRun();
-    _beginRun();
+    await _acquireRun();
     try {
       return await _stage();
     } on Object catch (e) {
@@ -345,11 +347,10 @@ class UpdateService {
   /// 正在拍照或上傳時不安裝 ([UpdateInstallOutcome.busy])。
   Future<UpdateInstallOutcome> installNow() async {
     if (!enabled) return UpdateInstallOutcome.nothingReady;
-    await _waitForRun();
-    if (_staged == null) return UpdateInstallOutcome.nothingReady;
-    if (isBusy()) return UpdateInstallOutcome.busy;
-    _beginRun();
+    await _acquireRun();
     try {
+      if (_staged == null) return UpdateInstallOutcome.nothingReady;
+      if (isBusy()) return UpdateInstallOutcome.busy;
       await _installAndRestart();
       return UpdateInstallOutcome.installed;
     } on Object catch (e) {

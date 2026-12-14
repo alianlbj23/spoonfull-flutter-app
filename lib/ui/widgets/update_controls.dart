@@ -9,28 +9,26 @@ import '../../l10n/l10n.dart';
 import '../../services/update_service.dart';
 
 /// 「檢查更新」的結果說明 (白話,給現場人員看)。
-String updateCheckMessage(UpdateCheckResult result) =>
-    switch (result.outcome) {
-      UpdateCheckOutcome.disabled => tr('開發版不會自動更新'),
-      UpdateCheckOutcome.upToDate => tr('已是最新版本'),
-      UpdateCheckOutcome.ready => tr('有新版本 build {build},可以立即更新', {
-        'build': result.build ?? 0,
-      }),
-      UpdateCheckOutcome.failed => switch (result.failure) {
-        UpdateFailure.network => tr('連不到更新伺服器,請確認網路後再試'),
-        UpdateFailure.checksum => tr('下載的檔案驗證失敗,請稍後再試'),
-        _ => tr('檢查更新失敗,請稍後再試'),
-      },
-    };
+String updateCheckMessage(UpdateCheckResult result) => switch (result.outcome) {
+  UpdateCheckOutcome.disabled => tr('開發版不會自動更新'),
+  UpdateCheckOutcome.upToDate => tr('已是最新版本'),
+  UpdateCheckOutcome.ready => tr('有新版本 build {build},可以立即更新', {
+    'build': result.build ?? 0,
+  }),
+  UpdateCheckOutcome.failed => switch (result.failure) {
+    UpdateFailure.network => tr('連不到更新伺服器,請確認網路後再試'),
+    UpdateFailure.checksum => tr('下載的檔案驗證失敗,請稍後再試'),
+    _ => tr('檢查更新失敗,請稍後再試'),
+  },
+};
 
 /// 「立即更新」沒有裝成時的說明;裝成了 (即將重新啟動) 回 null。
-String? updateInstallMessage(UpdateInstallOutcome outcome) =>
-    switch (outcome) {
-      UpdateInstallOutcome.installed => null,
-      UpdateInstallOutcome.busy => tr('正在拍照或上傳,完成後再按「立即更新」'),
-      UpdateInstallOutcome.nothingReady => tr('沒有可安裝的新版本'),
-      UpdateInstallOutcome.failed => tr('更新失敗,已保留目前版本,稍後會自動再試'),
-    };
+String? updateInstallMessage(UpdateInstallOutcome outcome) => switch (outcome) {
+  UpdateInstallOutcome.installed => null,
+  UpdateInstallOutcome.busy => tr('正在拍照或上傳,完成後再按「立即更新」'),
+  UpdateInstallOutcome.nothingReady => tr('沒有可安裝的新版本'),
+  UpdateInstallOutcome.failed => tr('更新失敗,已保留目前版本'),
+};
 
 /// 系統狀態裡的「檢查更新 / 立即更新」。
 class UpdateControls extends StatefulWidget {
@@ -54,6 +52,7 @@ class UpdateControls extends StatefulWidget {
 
 class _UpdateControlsState extends State<UpdateControls> {
   bool _working = false;
+  bool _installing = false;
   String? _message;
   bool _messageIsError = false;
 
@@ -74,12 +73,14 @@ class _UpdateControlsState extends State<UpdateControls> {
   Future<void> _install() async {
     setState(() {
       _working = true;
+      _installing = true;
       _message = null;
     });
     final outcome = await widget.onInstall();
     if (!mounted) return;
     setState(() {
       _working = false;
+      _installing = false;
       _message = updateInstallMessage(outcome);
       _messageIsError = outcome == UpdateInstallOutcome.failed;
     });
@@ -93,9 +94,13 @@ class _UpdateControlsState extends State<UpdateControls> {
         final available = widget.available.value;
         final downloading = widget.status.value == UpdateStatus.downloading;
         final busy = _working || downloading;
-        final status = busy
-            ? (downloading ? tr('下載新版本中…') : tr('檢查中…'))
-            : _message;
+        final text = !busy
+            ? _message
+            : downloading
+            ? tr('下載新版本中…')
+            : _installing
+            ? tr('正在更新…')
+            : tr('檢查中…');
         return Padding(
           padding: const EdgeInsets.symmetric(vertical: 4),
           child: Row(
@@ -110,7 +115,7 @@ class _UpdateControlsState extends State<UpdateControls> {
                 ),
               Expanded(
                 child: Text(
-                  status ?? '',
+                  text ?? '',
                   key: const Key('update-message'),
                   style: AppText.size(
                     22,

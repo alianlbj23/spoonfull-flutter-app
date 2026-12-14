@@ -518,10 +518,11 @@
  "檢查更新失敗,請稍後再試": "Gagal memeriksa pembaruan. Silakan coba lagi nanti",
  "正在拍照或上傳,完成後再按「立即更新」": "Sedang memotret atau mengunggah. Tekan \"Perbarui sekarang\" setelah selesai",
  "沒有可安裝的新版本": "Tidak ada versi baru untuk dipasang",
- "更新失敗,已保留目前版本,稍後會自動再試": "Pembaruan gagal. Versi saat ini dipertahankan dan akan dicoba lagi otomatis nanti",
  "下載新版本中…": "Mengunduh versi baru…",
  "檢查中…": "Memeriksa…",
  "立即更新": "Perbarui sekarang",
  "檢查更新": "Periksa pembaruan",
- "有新版本 (build {build})": "Versi baru (build {build})"
+ "有新版本 (build {build})": "Versi baru (build {build})",
+ "更新失敗,已保留目前版本": "Pembaruan gagal. Versi saat ini dipertahankan",
+ "正在更新…": "Memperbarui…"
 }

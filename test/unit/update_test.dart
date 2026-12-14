@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -53,6 +54,8 @@ void main() {
     Duration idle = Duration.zero,
     Duration healthyAfter = Duration.zero,
     int manifestStatus = 200,
+    Duration installNotice = Duration.zero,
+    Future<void>? assetGate,
   }) {
     final manifest = jsonEncode({
       'build': latest,
@@ -73,13 +76,15 @@ void main() {
         requests.add(request.url.toString());
         return switch (request.url.pathSegments.last) {
           'version.json' => http.Response(manifest, manifestStatus),
-          _asset => http.Response.bytes(archive, 200),
+          _asset => await (assetGate ?? Future<void>.value()).then(
+            (_) => http.Response.bytes(archive, 200),
+          ),
           _ => http.Response('', 404),
         };
       }),
       restart: () async => restarts++,
       idleBeforeRestart: idle,
-      installNotice: Duration.zero,
+      installNotice: installNotice,
       healthyAfter: healthyAfter,
     );
     addTearDown(service.dispose);
@@ -305,13 +310,16 @@ void main() {
       expect(restarts, 0);
     });
 
-    test('automatic check also offers the build while the app is busy', () async {
-      // 主畫面的「有新版本」提示:自動檢查下載好、但還不能自動安裝時也要出現
-      final updates = service(current: 5, latest: 6);
-      updates.isBusy = () => true;
-      await updates.check();
-      expect(updates.availableBuild.value, 6);
-    });
+    test(
+      'automatic check also offers the build while the app is busy',
+      () async {
+        // 主畫面的「有新版本」提示:自動檢查下載好、但還不能自動安裝時也要出現
+        final updates = service(current: 5, latest: 6);
+        updates.isBusy = () => true;
+        await updates.check();
+        expect(updates.availableBuild.value, 6);
+      },
+    );
 
     test('checkNow reports a network failure', () async {
       final updates = service(current: 5, latest: 6, manifestStatus: 503);
@@ -339,6 +347,47 @@ void main() {
       expect(result.outcome, UpdateCheckOutcome.disabled);
       expect(requests, isEmpty);
     });
+
+    test(
+      'callers waiting on the same run never run at the same time',
+      () async {
+        // 自動檢查下載中,同時有人按「檢查更新」又按「立即更新」:兩個都在等同一次執行結束。
+        // 結束後只能有一個先拿到執行權,不然第三個「立即更新」會在安裝途中再裝一次。
+        final gate = Completer<void>();
+        final updates = service(
+          current: 5,
+          latest: 6,
+          idle: const Duration(hours: 1), // 自動檢查不會自己安裝
+          installNotice: const Duration(milliseconds: 50),
+          assetGate: gate.future,
+        );
+        updates.noteActivity();
+
+        final auto = updates.check();
+        await pumpEventQueue();
+        final check = updates.checkNow();
+        final install = updates.installNow();
+        await pumpEventQueue();
+
+        gate.complete();
+        await auto;
+        await check;
+        // 再按一次立即更新:不能和 install 同時安裝。誰先拿到執行權不保證,
+        // 但只能裝一次,另一個看到已經沒有待裝的新版 (修正前會有一個 failed)。
+        final again = updates.installNow();
+
+        final outcomes = [await install, await again];
+        expect(
+          outcomes,
+          unorderedEquals([
+            UpdateInstallOutcome.installed,
+            UpdateInstallOutcome.nothingReady,
+          ]),
+        );
+        expect(restarts, 1);
+        expect(read('app'), 'new');
+      },
+    );
 
     test('a failed installNow restores the old files', () async {
       File(p.join(installDir.path, 'data', 'asset.txt')).deleteSync();

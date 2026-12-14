@@ -518,10 +518,11 @@
  "檢查更新失敗,請稍後再試": "Hindi ma-check ang update. Subukan ulit mamaya",
  "正在拍照或上傳,完成後再按「立即更新」": "May kinukuhanang litrato o ina-upload. Pindutin ang \"I-update ngayon\" kapag tapos na",
  "沒有可安裝的新版本": "Walang bagong bersyon na mai-install",
- "更新失敗,已保留目前版本,稍後會自動再試": "Nabigo ang update. Pinanatili ang kasalukuyang bersyon at awtomatikong susubukan ulit mamaya",
  "下載新版本中…": "Dina-download ang bagong bersyon…",
  "檢查中…": "Tinitingnan…",
  "立即更新": "I-update ngayon",
  "檢查更新": "Tingnan kung may update",
- "有新版本 (build {build})": "May bagong bersyon (build {build})"
+ "有新版本 (build {build})": "May bagong bersyon (build {build})",
+ "更新失敗,已保留目前版本": "Nabigo ang update. Pinanatili ang kasalukuyang bersyon",
+ "正在更新…": "Nag-a-update…"
 }

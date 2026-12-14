@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:spoonfull_flutter_app/services/update_service.dart';
@@ -99,6 +101,31 @@ void main() {
       expect(_message(tester), '正在拍照或上傳,完成後再按「立即更新」');
     });
 
+    testWidgets('update now says updating, not checking', (tester) async {
+      available.value = 42;
+      final done = Completer<UpdateInstallOutcome>();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: UpdateControls(
+              available: available,
+              status: status,
+              onCheck: () async =>
+                  const UpdateCheckResult(UpdateCheckOutcome.upToDate),
+              onInstall: () => done.future,
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const Key('action-update-now')));
+      await tester.pump();
+      expect(_message(tester), '正在更新…');
+
+      done.complete(UpdateInstallOutcome.failed);
+      await tester.pump();
+      expect(_message(tester), '更新失敗,已保留目前版本');
+    });
+
     testWidgets('buttons are disabled while a download is running', (
       tester,
     ) async {
@@ -160,10 +187,7 @@ void main() {
       await tester.tap(find.byKey(const Key('banner-update-now')));
       await tester.pump();
       expect(installs, 1);
-      expect(
-        find.text('正在拍照或上傳,完成後再按「立即更新」'),
-        findsOneWidget,
-      );
+      expect(find.text('正在拍照或上傳,完成後再按「立即更新」'), findsOneWidget);
 
       await tester.pump(const Duration(seconds: 9));
       expect(find.byKey(const Key('update-banner-message')), findsNothing);
@@ -190,10 +214,7 @@ void main() {
       ),
       '檢查更新失敗,請稍後再試',
     );
-    expect(
-      updateInstallMessage(UpdateInstallOutcome.failed),
-      '更新失敗,已保留目前版本,稍後會自動再試',
-    );
+    expect(updateInstallMessage(UpdateInstallOutcome.failed), '更新失敗,已保留目前版本');
     expect(updateInstallMessage(UpdateInstallOutcome.installed), isNull);
   });
 }

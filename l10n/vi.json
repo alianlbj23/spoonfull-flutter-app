@@ -518,10 +518,11 @@
  "檢查更新失敗,請稍後再試": "Kiểm tra cập nhật thất bại. Vui lòng thử lại sau",
  "正在拍照或上傳,完成後再按「立即更新」": "Đang chụp ảnh hoặc tải lên. Hãy nhấn \"Cập nhật ngay\" sau khi xong",
  "沒有可安裝的新版本": "Không có phiên bản mới để cài đặt",
- "更新失敗,已保留目前版本,稍後會自動再試": "Cập nhật thất bại. Đã giữ phiên bản hiện tại, sẽ tự thử lại sau",
  "下載新版本中…": "Đang tải phiên bản mới…",
  "檢查中…": "Đang kiểm tra…",
  "立即更新": "Cập nhật ngay",
  "檢查更新": "Kiểm tra cập nhật",
- "有新版本 (build {build})": "Có phiên bản mới (build {build})"
+ "有新版本 (build {build})": "Có phiên bản mới (build {build})",
+ "更新失敗,已保留目前版本": "Cập nhật thất bại. Đã giữ phiên bản hiện tại",
+ "正在更新…": "Đang cập nhật…"
 }
