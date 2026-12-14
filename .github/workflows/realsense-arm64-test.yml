@@ -1,0 +1,64 @@
+# 實驗用 (只存在 spike/realsense-arm64 分支,不會合併到 main):
+# 在 arm64 runner 上組裝相機套件 (可攜式 Python + PyPI 官方 pyrealsense2 wheel,不編譯 librealsense),
+# 在 CI 跑 smoke test,發佈成 pre-release `rs-test` 給 Pi 5 / Jetson 實機測試。
+# pre-release 不會變成 "Latest",不影響 App 自動更新。
+name: RealSense arm64 bundle (spike)
+
+on:
+  push:
+    branches: [spike/realsense-arm64]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: rs-test
+
+jobs:
+  bundle:
+    runs-on: ubuntu-22.04-arm
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # opencv-python (非 headless) 需要 libGL;Pi OS / JetPack 桌面版本來就有
+      - name: Runtime libraries for the smoke test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 libglib2.0-0 libusb-1.0-0
+
+      - name: Assemble bundle
+        run: |
+          start=$(date +%s)
+          bash spike/realsense-arm64/assemble.sh out
+          echo "ASSEMBLE_S=$(( $(date +%s) - start ))" >> "$GITHUB_ENV"
+
+      - name: Smoke test (no camera)
+        run: |
+          set -o pipefail
+          bash spike/realsense-arm64/smoke_test.sh out/spoonfull-realsense 2>&1 | tee smoke.txt
+
+      # 結果寫進 release 說明:公開 API 讀得到,不用登入看 Actions log
+      - name: Publish pre-release rs-test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "相機套件實驗 (arm64,測試用可刪除)。說明見 spike/realsense-arm64/README.md。"
+            echo
+            echo "- 組裝時間:${ASSEMBLE_S} 秒"
+            echo "- 壓縮檔:$(du -h out/spoonfull-realsense-linux-arm64.tar.gz | cut -f1),解開後:$(du -sh out/spoonfull-realsense | cut -f1)"
+            echo
+            echo '```'
+            cat out/spoonfull-realsense/VERSIONS.txt
+            echo '--- smoke test'
+            cat smoke.txt
+            echo '```'
+          } > notes.md
+          if gh release view rs-test >/dev/null 2>&1; then
+            gh release delete rs-test --yes --cleanup-tag
+          fi
+          gh release create rs-test out/spoonfull-realsense-linux-arm64.tar.gz \
+            --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "相機套件實驗 arm64 (測試用,可刪除)" --notes-file notes.md
