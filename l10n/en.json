@@ -509,5 +509,20 @@
  "這一餐已經拍過餐後。上傳這張餐前之後,那張餐後會作廢,要重新拍餐後。\n確定要上傳嗎?": "This meal already has an after photo. Once this before photo is uploaded, that after photo is discarded and must be taken again.\nUpload anyway?",
  "這一餐已經拍過餐後:上傳這張餐前後,那張餐後會作廢,要重新拍餐後": "This meal already has an after photo: uploading this before photo discards it, and the after photo must be retaken",
  "重拍餐前,餐後會作廢": "Retaking before discards the after photo",
- "餐後會作廢": "After photo will be discarded"
+ "餐後會作廢": "After photo will be discarded",
+ "開發版不會自動更新": "Dev builds don't update automatically",
+ "已是最新版本": "Already up to date",
+ "有新版本 build {build},可以立即更新": "New version build {build} is ready. You can update now",
+ "連不到更新伺服器,請確認網路後再試": "Can't reach the update server. Check the network and try again",
+ "下載的檔案驗證失敗,請稍後再試": "The downloaded file failed verification. Please try again later",
+ "檢查更新失敗,請稍後再試": "Couldn't check for updates. Please try again later",
+ "正在拍照或上傳,完成後再按「立即更新」": "A photo or upload is in progress. Press \"Update now\" when it's done",
+ "沒有可安裝的新版本": "No new version to install",
+ "下載新版本中…": "Downloading the new version…",
+ "檢查中…": "Checking…",
+ "立即更新": "Update now",
+ "檢查更新": "Check for updates",
+ "有新版本 (build {build})": "New version (build {build})",
+ "更新失敗,已保留目前版本": "Update failed. The current version was kept",
+ "正在更新…": "Updating…"
 }

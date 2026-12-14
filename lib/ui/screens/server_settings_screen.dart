@@ -8,6 +8,7 @@ import '../../core/utils/time_utils.dart';
 import '../../data/models/device_config.dart';
 import '../../l10n/date_format.dart';
 import '../../l10n/l10n.dart';
+import '../../services/app_services.dart';
 import '../../state/device_state.dart';
 import '../../state/sync_state.dart';
 import '../widgets/buttons.dart';
@@ -15,6 +16,7 @@ import '../widgets/fit_translated_text.dart';
 import '../widgets/language_dialog.dart';
 import '../widgets/numeric_keypad.dart';
 import '../widgets/pill_field.dart';
+import '../widgets/update_controls.dart';
 import 'device_pairing_screen.dart';
 import 'hardware_settings_screen.dart';
 
@@ -323,6 +325,7 @@ class SystemStatusDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final device = context.watch<DeviceState>();
     final sync = context.watch<SyncState>();
+    final updates = context.read<AppServices>().updates;
     final lastSync = sync.lastSync == null
         ? tr('尚未同步')
         : formatAppDateTime(fromUnix(sync.lastSync!));
@@ -369,6 +372,13 @@ class SystemStatusDialog extends StatelessWidget {
                   ? 'build ${AppConfig.buildNumber}'
                   : tr('開發版 (不會自動更新)'),
             ),
+            if (updates.enabled)
+              UpdateControls(
+                available: updates.availableBuild,
+                status: updates.status,
+                onCheck: updates.checkNow,
+                onInstall: updates.installNow,
+              ),
             row(tr('設備 ID'), device.config.deviceId),
             row(
               tr('設備名稱'),

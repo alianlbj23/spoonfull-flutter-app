@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -52,6 +53,9 @@ void main() {
     String? checksum,
     Duration idle = Duration.zero,
     Duration healthyAfter = Duration.zero,
+    int manifestStatus = 200,
+    Duration installNotice = Duration.zero,
+    Future<void>? assetGate,
   }) {
     final manifest = jsonEncode({
       'build': latest,
@@ -71,14 +75,16 @@ void main() {
       client: MockClient((request) async {
         requests.add(request.url.toString());
         return switch (request.url.pathSegments.last) {
-          'version.json' => http.Response(manifest, 200),
-          _asset => http.Response.bytes(archive, 200),
+          'version.json' => http.Response(manifest, manifestStatus),
+          _asset => await (assetGate ?? Future<void>.value()).then(
+            (_) => http.Response.bytes(archive, 200),
+          ),
           _ => http.Response('', 404),
         };
       }),
       restart: () async => restarts++,
       idleBeforeRestart: idle,
-      installNotice: Duration.zero,
+      installNotice: installNotice,
       healthyAfter: healthyAfter,
     );
     addTearDown(service.dispose);
@@ -232,6 +238,174 @@ void main() {
     expect(restarts, 0);
     expect(read('app'), 'old');
     expect(requests, everyElement(endsWith('version.json')));
+  });
+
+  group('manual update (檢查更新 / 立即更新)', () {
+    test('checkNow reports up to date and downloads nothing', () async {
+      final updates = service(current: 5, latest: 5);
+      final result = await updates.checkNow();
+
+      expect(result.outcome, UpdateCheckOutcome.upToDate);
+      expect(updates.availableBuild.value, isNull);
+      expect(requests, everyElement(endsWith('version.json')));
+    });
+
+    test(
+      'checkNow downloads a newer build and offers it without installing',
+      () async {
+        // 使用者剛按了按鈕 (正在操作):只下載,不自動安裝
+        final updates = service(
+          current: 5,
+          latest: 6,
+          idle: const Duration(hours: 1),
+        );
+        updates.noteActivity();
+        final result = await updates.checkNow();
+
+        expect(result.outcome, UpdateCheckOutcome.ready);
+        expect(result.build, 6);
+        expect(updates.availableBuild.value, 6);
+        expect(updates.status.value, UpdateStatus.ready);
+        expect(restarts, 0);
+        expect(read('app'), 'old');
+      },
+    );
+
+    test('installNow installs right away without waiting for idle', () async {
+      final updates = service(
+        current: 5,
+        latest: 6,
+        idle: const Duration(hours: 1),
+      );
+      updates.noteActivity();
+      await updates.checkNow();
+
+      final outcome = await updates.installNow();
+      expect(outcome, UpdateInstallOutcome.installed);
+      expect(restarts, 1);
+      expect(read('app'), 'new');
+      // 已經下載過,不重新下載
+      expect(requests.where((r) => r.endsWith(_asset)), hasLength(1));
+    });
+
+    test('installNow refuses while taking a photo or uploading', () async {
+      final updates = service(current: 5, latest: 6);
+      var busy = true;
+      updates.isBusy = () => busy;
+      await updates.checkNow();
+
+      expect(await updates.installNow(), UpdateInstallOutcome.busy);
+      expect(restarts, 0);
+      expect(read('app'), 'old');
+      expect(updates.availableBuild.value, 6, reason: '新版還在,之後可以再按');
+
+      busy = false;
+      expect(await updates.installNow(), UpdateInstallOutcome.installed);
+      expect(restarts, 1);
+    });
+
+    test('installNow with nothing downloaded does nothing', () async {
+      final updates = service(current: 5, latest: 5);
+      expect(await updates.installNow(), UpdateInstallOutcome.nothingReady);
+      expect(restarts, 0);
+    });
+
+    test(
+      'automatic check also offers the build while the app is busy',
+      () async {
+        // 主畫面的「有新版本」提示:自動檢查下載好、但還不能自動安裝時也要出現
+        final updates = service(current: 5, latest: 6);
+        updates.isBusy = () => true;
+        await updates.check();
+        expect(updates.availableBuild.value, 6);
+      },
+    );
+
+    test('checkNow reports a network failure', () async {
+      final updates = service(current: 5, latest: 6, manifestStatus: 503);
+      final result = await updates.checkNow();
+
+      expect(result.outcome, UpdateCheckOutcome.failed);
+      expect(result.failure, UpdateFailure.network);
+      expect(updates.availableBuild.value, isNull);
+      expect(updates.status.value, UpdateStatus.idle);
+    });
+
+    test('checkNow reports a checksum mismatch', () async {
+      final updates = service(current: 5, latest: 6, checksum: 'deadbeef');
+      final result = await updates.checkNow();
+
+      expect(result.outcome, UpdateCheckOutcome.failed);
+      expect(result.failure, UpdateFailure.checksum);
+      expect(updates.availableBuild.value, isNull);
+      expect(read('app'), 'old');
+    });
+
+    test('checkNow on a local build says updates are off', () async {
+      final updates = service(current: 0, latest: 6);
+      final result = await updates.checkNow();
+      expect(result.outcome, UpdateCheckOutcome.disabled);
+      expect(requests, isEmpty);
+    });
+
+    test(
+      'callers waiting on the same run never run at the same time',
+      () async {
+        // 自動檢查下載中,同時有人按「檢查更新」又按「立即更新」:兩個都在等同一次執行結束。
+        // 結束後只能有一個先拿到執行權,不然第三個「立即更新」會在安裝途中再裝一次。
+        final gate = Completer<void>();
+        final updates = service(
+          current: 5,
+          latest: 6,
+          idle: const Duration(hours: 1), // 自動檢查不會自己安裝
+          installNotice: const Duration(milliseconds: 50),
+          assetGate: gate.future,
+        );
+        updates.noteActivity();
+
+        final auto = updates.check();
+        await pumpEventQueue();
+        final check = updates.checkNow();
+        final install = updates.installNow();
+        await pumpEventQueue();
+
+        gate.complete();
+        await auto;
+        await check;
+        // 再按一次立即更新:不能和 install 同時安裝。誰先拿到執行權不保證,
+        // 但只能裝一次,另一個看到已經沒有待裝的新版 (修正前會有一個 failed)。
+        final again = updates.installNow();
+
+        final outcomes = [await install, await again];
+        expect(
+          outcomes,
+          unorderedEquals([
+            UpdateInstallOutcome.installed,
+            UpdateInstallOutcome.nothingReady,
+          ]),
+        );
+        expect(restarts, 1);
+        expect(read('app'), 'new');
+      },
+    );
+
+    test('a failed installNow restores the old files', () async {
+      File(p.join(installDir.path, 'data', 'asset.txt')).deleteSync();
+      Directory(p.join(installDir.path, 'data', 'asset.txt')).createSync();
+      final updates = service(
+        current: 5,
+        latest: 6,
+        idle: const Duration(hours: 1),
+      );
+      updates.noteActivity();
+      await updates.checkNow();
+
+      expect(await updates.installNow(), UpdateInstallOutcome.failed);
+      expect(restarts, 0);
+      expect(read('app'), 'old');
+      expect(updates.availableBuild.value, isNull);
+      expect(updates.status.value, UpdateStatus.idle);
+    });
   });
 
   group('spoonfull-recover.sh', () {

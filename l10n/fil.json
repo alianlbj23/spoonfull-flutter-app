@@ -509,5 +509,20 @@
  "這一餐已經拍過餐後。上傳這張餐前之後,那張餐後會作廢,要重新拍餐後。\n確定要上傳嗎?": "May litrato na pagkatapos kumain ang kaing ito. Kapag na-upload ang litratong ito bago kumain, mawawalan ng bisa ang litratong iyon at kailangang kunan ulit.\nI-upload pa rin?",
  "這一餐已經拍過餐後:上傳這張餐前後,那張餐後會作廢,要重新拍餐後": "May litrato na pagkatapos kumain ang kaing ito: mawawalan ito ng bisa kapag na-upload ang litratong ito, at kailangang kunan ulit",
  "重拍餐前,餐後會作廢": "Mawawalan ng bisa ang litrato pagkatapos kumain",
- "餐後會作廢": "Mawawalan ng bisa ang litrato pagkatapos kumain"
+ "餐後會作廢": "Mawawalan ng bisa ang litrato pagkatapos kumain",
+ "開發版不會自動更新": "Hindi awtomatikong nag-a-update ang dev build",
+ "已是最新版本": "Pinakabagong bersyon na",
+ "有新版本 build {build},可以立即更新": "Handa na ang bagong bersyon build {build}. Puwede nang mag-update ngayon",
+ "連不到更新伺服器,請確認網路後再試": "Hindi makakonekta sa update server. Tingnan ang network at subukan ulit",
+ "下載的檔案驗證失敗,請稍後再試": "Hindi pumasa sa beripikasyon ang na-download na file. Subukan ulit mamaya",
+ "檢查更新失敗,請稍後再試": "Hindi ma-check ang update. Subukan ulit mamaya",
+ "正在拍照或上傳,完成後再按「立即更新」": "May kinukuhanang litrato o ina-upload. Pindutin ang \"I-update ngayon\" kapag tapos na",
+ "沒有可安裝的新版本": "Walang bagong bersyon na mai-install",
+ "下載新版本中…": "Dina-download ang bagong bersyon…",
+ "檢查中…": "Tinitingnan…",
+ "立即更新": "I-update ngayon",
+ "檢查更新": "Tingnan kung may update",
+ "有新版本 (build {build})": "May bagong bersyon (build {build})",
+ "更新失敗,已保留目前版本": "Nabigo ang update. Pinanatili ang kasalukuyang bersyon",
+ "正在更新…": "Nag-a-update…"
 }

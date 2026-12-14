@@ -1,10 +1,53 @@
 # 進度紀錄
 
-最後更新:2026-12-07
+最後更新:2026-12-14
 
 > 接手的人先看 [docs/HANDOFF.md](docs/HANDOFF.md):目前狀態、進行中的工作、環境注意事項。
 
+## 進行中:一鍵安裝 (Linux 先做) (2026-12-14)
+
+目標:非本科系的人從瀏覽器下載**一個檔案、點兩下**就裝好,不用開終端機、不用 clone 專案、不用跑 `deploy/spoonfull.py`。相機驅動也要在畫面上自動裝,有進度條與白話的錯誤說明。
+
+### 已確定
+- 平台順序:先做 Linux (Jetson、Pi 5 為主,Ubuntu 桌機也要);Windows、Mac 之後再做,兩者也都要接相機與秤。
+- 使用者從瀏覽器下載 GitHub 上的檔案,安裝時有網路。
+- 相機驅動由 GitHub 先準備好,機台下載就能用,不在機台上編 librealsense (`build-librealsense.sh` 留作特殊機器的備案)。
+- 機台都是新系統:Pi OS Trixie、JetPack 7、Ubuntu 24.04 (glibc 2.38 以上)。
+
+### 實驗 1:點兩下 `.deb` (分支 `spike/deb-test`,pre-release `deb-test`)
+- 已測:Ubuntu 24.04 **KDE** x64。點兩下由 QApt (`qaptworker3`) 安裝,跳圖形化密碼視窗,成功。
+- `.deb` 的 control 欄位要用英文:中文 Description 在 QApt 被當成 Latin-1 顯示成亂碼 (0.0.1 → 0.0.2 修正)。
+- postinst 拿不到 `DISPLAY` / `SUDO_USER` (QApt 安裝時是空的),要用 `loginctl` 找登入中的桌面使用者;這樣放桌面圖示、標記信任都成功。
+- **裝完自動開視窗失敗**:zenity 報 `This option is not available`。推測是 QApt 環境沒有語系 (C locale) 讓中文參數解析失敗;終端機 `sudo apt install` 時正常。待驗證 (0.0.3 加讀 `/etc/default/locale`,尚未推)。
+- 還沒測:GNOME 版 Ubuntu、Pi 5、Jetson 的點兩下行為。
+
+### 實驗 2:GitHub 準備好的 arm64 相機套件 (分支 `spike/realsense-arm64`,pre-release `rs-test`)
+- PyPI 現在有官方 aarch64 `pyrealsense2` (2.59.2),librealsense 已靜態連在裡面 (RSUSB,只依賴系統 libusb / libudev),**不用編譯**。
+- 套件:可攜式 CPython 3.12.16 (python-build-standalone) + pyrealsense2 2.59.2.11152 + numpy 2.5.5 + opencv-python 4.14.0.94 + `realsense_bridge.py` / `realsense_tool.py` + librealsense v2.59.2 udev 規則。組裝 18 秒,下載 125 MB,解開 378 MB。
+- **限制**:aarch64 wheel 雖標 manylinux2014,實際需要 GLIBC 2.38 / GLIBCXX 3.4.32 → Pi OS Bookworm、JetPack 6 不能用。CI 改用 `ubuntu-24.04-arm`。
+- App 不用改架構:`SPOONFULL_PYTHON` / `SPOONFULL_REALSENSE_BRIDGE` 已能指到套件內的 Python 與 bridge。
+- CI smoke test (無相機:載入、ldd、`--mock` probe / 拍照格式) 通過;release 說明不論成敗都附上輸出 (公開 API 讀得到,不用登入看 Actions log)。
+- 實機 (Ubuntu 24.04 x64 伺服器,同版本 x64 套件):smoke test 通過;沒接相機時 `--probe` 正確回 `found: false` / 結束碼 2;和系統原本的 pyrealsense2 2.56.3 互不干擾。
+- 還沒測:**接上 D435f 的真實偵測與拍照** (Pi 5 / Jetson / 伺服器都還沒接相機)。
+
+### 下一步
+1. 接相機測實驗 2;Pi 5、Jetson 測實驗 1。
+2. 寫正式設計文件 (安裝精靈的畫面流程、`.deb` 內容、相機套件下載與驗證、kiosk 設定、已安裝時的檢查 / 修復)。
+
 ## 已完成
+
+### 「檢查更新 / 立即更新」按鈕 (2026-12-14,feature/update-now)
+
+- 問題:新版只能等自動檢查 (每 10 分鐘、啟動、網路恢復時) 並在閒置 60 秒後才裝,現場等不了。
+- 做法:自動檢查與閒置自動安裝**保留不變**,另外加手動路徑。
+  - 設定 → 系統狀態的「版本」下面:「檢查更新」馬上查 `version.json`,有新版就下載並驗證 (不安裝),按鈕換成「立即更新」;失敗分成連不到伺服器 / 檔案驗證失敗 / 其他,各有白話說明。
+  - 新版下載好時 (手動或自動檢查都算),整個 App 右上角出現「有新版本 (build N) [立即更新]」。
+  - 「立即更新」不等閒置、馬上安裝並重新啟動;正在拍照、上傳或確認照片時不裝,提示「完成後再按」。安裝失敗一樣換回舊檔。
+  - `UpdateService.checkNow()` / `installNow()` / `availableBuild`;和自動檢查互斥,不會下載兩份。開發版 (build 0) 不顯示按鈕。
+- 限制:已經裝在機台上的舊版沒有這個按鈕,要先靠自動更新換到這一版。
+- 審查後修正:手動「檢查 / 立即更新」同時在等自動檢查結束時,兩個可能一起拿到執行權 (會在安裝途中再裝一次)。改成等待與佔用在同一段同步程式 (`_acquireRun`),並加測試重現。失敗訊息拿掉「稍後會自動再試」(手動失敗 3 次後自動重試會停)。
+- 審查提到、**沒修**的既有問題 (不是這次造成):重新啟動失敗時 `status` 停在 installing,更新畫面會一直蓋著;`tar` 解壓縮沒有 timeout,卡住時檢查會一直顯示「檢查中…」;自動安裝在「正在更新」那 3 秒內失敗時,同時按的「立即更新」會顯示「沒有可安裝的新版本」而不是失敗。
+- 驗證:`update_test.dart` 新增 11 個 (含網路失敗、驗證失敗、忙碌中、安裝失敗換回、同時按的互斥);`update_controls_test.dart` 9 個 widget 測試。`flutter analyze` 無問題,Flutter 486 個通過 (4 個 e2e 預設跳過),deploy 208 個通過,翻譯 526 句 × 5 語言。未在實機上驗證。
 
 ### 資料庫搬出安裝資料夾（2026-12-07）
 
