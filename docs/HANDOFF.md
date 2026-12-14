@@ -2,6 +2,7 @@
 
 > 寫於 2026-11-18,分支 `feature/realsense-protocol`。給接手的人 / agent 看,假設你沒看過之前的對話。
 > **進行中的工作:App 多國語言,見 [HANDOFF_I18N.md](HANDOFF_I18N.md) (2026-11-25,程式與翻譯寫完、最後的驗證還沒跑完)。**
+> **2026-12-14 起進行中:一鍵安裝 (非本科系的人點兩下就裝好,含相機驅動),目前在實驗階段,見 [../PROGRESS.md](../PROGRESS.md)「進行中:一鍵安裝」。** 本文件第 2 節以後是 2026-11-18 的狀態,部分已過時。
 > 詳細紀錄在 [../PROGRESS.md](../PROGRESS.md);機台送什麼、收什麼在 [REALSENSE_CLIENT_SPEC.md](REALSENSE_CLIENT_SPEC.md)。
 
 ## 1. 這是在做什麼
@@ -60,6 +61,10 @@ Raspberry Pi 5 + RealSense 相機 + (還沒到貨的) ESP32 秤 + Flutter App。
   已修並有回歸測試(`SettingsBeforeStreamingTest`),不要改回去。
 - 在 shell 裡用 `pkill -f <字串>` 會連自己那個 shell 一起殺掉(指令列裡也有那個字串),要用 PID。
 - 沒有相機時:`SPOONFULL_REALSENSE_MOCK=1`(bridge 走合成影像)+ `USE_MOCK_API=true`(App 內建的假 server)。
+- (2026-12-14) 開發用的 WSL 裝了 `gh` v2.107.0(`~/.local/bin/gh`)並已登入,可以自己開 / 合併 PR、讀 Actions log(`gh run view <id> --log-failed`)。只有 SSH 金鑰時讀不到 log、也開不了 PR。
+- (2026-12-14) WSL 可以用 SSH 連到一台測試用 Ubuntu 24.04 x64 KDE 桌機 (位址在開發者本機的 SSH 設定,不寫進 repo)。那台裝過 pyrealsense2 2.56.3 與 udev 規則,目前**沒接相機**。
+- WSL 沒有 arm64 模擬,arm64 的東西只能在 GitHub 的 `ubuntu-24.04-arm` runner 或實機上測。
+- 合併到 main 就會發佈 Release、所有機台自動更新(連只改文件也會);不想讓機台更新時先別合併。
 
 ## 4. 已完成實作：偵測平面變動、自動重新校正
 
@@ -156,3 +161,5 @@ flutter test test/e2e/real_upload_test.dart
 - 用繁體中文溝通,回覆要直接、先講結論。
 - 文件(PROGRESS.md、REALSENSE_CLIENT_SPEC.md)要跟著程式一起更新。
 - 改完要實際跑測試;有實機就用實機驗,沒驗過的要明講。
+- (2026-12-14) 安裝要給非本科系的人用:一個檔案點兩下、畫面自動偵測與設定、要有防呆,不要叫使用者開終端機或跑 `spoonfull.py`。
+- (2026-12-14) CI 失敗要自己讀 log,不要請使用者複製貼上。
