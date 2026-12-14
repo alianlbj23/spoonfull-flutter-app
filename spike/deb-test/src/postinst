@@ -1,0 +1,108 @@
+#!/bin/sh
+# 實驗用:記錄「點兩下 .deb」時是誰在安裝、環境長怎樣,並試著放桌面圖示、自動開視窗。
+# 任何一項失敗都只記錄,不讓安裝失敗 (要知道的是每一項在這台機器上行不行)。
+set -u
+LOG=/var/log/spoonfull-deb-test.log
+STATE=/var/lib/spoonfull-deb-test
+mkdir -p "$STATE"
+: > "$LOG"
+chmod 644 "$LOG"
+
+log() { printf '%s\n' "$*" >> "$LOG"; }
+section() { log ""; log "== $* =="; }
+
+section "基本"
+log "時間: $(date '+%F %T %z')"
+log "postinst 參數: $*"
+log "執行身分: $(id)"
+log "SUDO_USER=${SUDO_USER-} PKEXEC_UID=${PKEXEC_UID-} DEBIAN_FRONTEND=${DEBIAN_FRONTEND-}"
+log "DISPLAY=${DISPLAY-} WAYLAND_DISPLAY=${WAYLAND_DISPLAY-}"
+
+section "是哪個程式在安裝 (行程往上追)"
+pid=$$
+i=0
+while [ "$pid" -gt 1 ] && [ $i -lt 15 ]; do
+  cmd=$(tr '\0' ' ' 2>/dev/null < "/proc/$pid/cmdline" | cut -c1-150)
+  log "  $pid: $cmd"
+  pid=$(awk '{print $4}' "/proc/$pid/stat" 2>/dev/null || echo 1)
+  i=$((i + 1))
+done
+
+section "機器"
+log "uname -m: $(uname -m)"
+log "系統: $(. /etc/os-release 2>/dev/null; echo "${PRETTY_NAME-?}")"
+log "型號: $(tr -d '\0' 2>/dev/null < /proc/device-tree/model || echo '(無 device-tree)')"
+log "Jetson: $(head -1 /etc/nv_tegra_release 2>/dev/null || echo '(不是 Jetson 或沒有 nv_tegra_release)')"
+log "dpkg 版本: $(dpkg-query -W -f='${Version}' dpkg 2>/dev/null)"
+log "python3: $(python3 --version 2>&1)"
+
+section "可用的工具"
+for t in zenity yad kdialog xmessage notify-send pkexec gdebi gdebi-gtk gnome-software snap-store \
+         app-center plasma-discover x-terminal-emulator lxterminal gnome-terminal xdg-user-dir gio; do
+  if command -v "$t" >/dev/null 2>&1; then log "  有 $t"; else log "  沒有 $t"; fi
+done
+log "polkit 驗證程式 (圖形化密碼視窗):"
+ps -eo comm,args 2>/dev/null | grep -i -E 'polkit|lxpolkit|authentication-agent' | grep -v grep \
+  | cut -c1-150 | sed 's/^/  /' >> "$LOG" || log "  (沒找到)"
+
+section "登入中的桌面 session"
+loginctl list-sessions --no-legend >> "$LOG" 2>&1 || log "  loginctl 失敗"
+DESK_USER=""
+DESK_DISPLAY=""
+for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+  info=$(loginctl show-session "$s" -p Name -p Type -p Class -p Active -p Display -p Seat 2>/dev/null | tr '\n' ' ')
+  log "  session $s: $info"
+  case "$info" in
+    *Class=user*Active=yes*|*Active=yes*Class=user*)
+      case "$info" in
+        *Type=x11*|*Type=wayland*)
+          if [ -z "$DESK_USER" ]; then
+            DESK_USER=$(loginctl show-session "$s" -p Name --value 2>/dev/null)
+            DESK_DISPLAY=$(loginctl show-session "$s" -p Display --value 2>/dev/null)
+          fi ;;
+      esac ;;
+  esac
+done
+log "桌面使用者: ${DESK_USER:-(找不到)}  Display: ${DESK_DISPLAY:-(空)}"
+
+if [ -n "$DESK_USER" ]; then
+  uid=$(id -u "$DESK_USER")
+  rundir="/run/user/$uid"
+  wl=$(ls "$rundir" 2>/dev/null | grep -E '^wayland-[0-9]+$' | head -1)
+  log "XDG_RUNTIME_DIR=$rundir  wayland socket: ${wl:-(無)}"
+  as_user() {
+    runuser -u "$DESK_USER" -- env XDG_RUNTIME_DIR="$rundir" \
+      DBUS_SESSION_BUS_ADDRESS="unix:path=$rundir/bus" \
+      DISPLAY="${DESK_DISPLAY:-:0}" ${wl:+WAYLAND_DISPLAY=$wl} "$@"
+  }
+
+  section "試:在使用者桌面放圖示"
+  desk=$(as_user xdg-user-dir DESKTOP 2>>"$LOG")
+  [ -n "$desk" ] || desk="/home/$DESK_USER/Desktop"
+  log "桌面資料夾: $desk"
+  if [ -d "$desk" ]; then
+    if install -m 755 -o "$DESK_USER" /usr/share/applications/spoonfull-deb-test.desktop "$desk/" 2>>"$LOG"; then
+      log "  已放 $desk/spoonfull-deb-test.desktop"
+      echo "$desk/spoonfull-deb-test.desktop" >> "$STATE/desktop-icons"
+      if as_user gio set "$desk/spoonfull-deb-test.desktop" metadata::trusted true >>"$LOG" 2>&1; then
+        log "  gio 標記信任: 成功"
+      else
+        log "  gio 標記信任: 失敗 (GNOME 可能要右鍵「允許執行」)"
+      fi
+    else
+      log "  放圖示失敗"
+    fi
+  else
+    log "  桌面資料夾不存在"
+  fi
+
+  section "試:安裝完自動開視窗"
+  if as_user setsid -f /usr/bin/spoonfull-deb-test --from-postinst >/dev/null 2>>"$LOG" </dev/null; then
+    log "  已送出開視窗的指令 (請回報畫面上有沒有自己跳出視窗)"
+  else
+    log "  開視窗指令失敗"
+  fi
+fi
+
+section "完成"
+exit 0

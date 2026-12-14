@@ -1,0 +1,28 @@
+#!/bin/sh
+# 實驗用:把安裝時的紀錄顯示在視窗上,並複製一份到家目錄方便回傳。
+set -u
+LOG=/var/log/spoonfull-deb-test.log
+OUT="$HOME/spoonfull-deb-test-report.txt"
+{
+  echo "開啟方式: ${1:-從圖示點開}"
+  echo "現在的 DISPLAY=${DISPLAY-} WAYLAND_DISPLAY=${WAYLAND_DISPLAY-} XDG_SESSION_TYPE=${XDG_SESSION_TYPE-}"
+  echo "桌面環境: ${XDG_CURRENT_DESKTOP-?}"
+  echo "----- 安裝時的紀錄 -----"
+  cat "$LOG" 2>/dev/null || echo "(讀不到 $LOG)"
+} > "$OUT"
+
+TITLE="Spoonfull 安裝測試 — 報告已存到 $OUT"
+if command -v zenity >/dev/null 2>&1; then
+  zenity --text-info --title="$TITLE" --width=800 --height=600 --filename="$OUT"
+elif command -v yad >/dev/null 2>&1; then
+  yad --text-info --title="$TITLE" --width=800 --height=600 --filename="$OUT"
+elif command -v kdialog >/dev/null 2>&1; then
+  kdialog --title "$TITLE" --textbox "$OUT" 800 600
+elif command -v xmessage >/dev/null 2>&1; then
+  xmessage -file "$OUT"
+elif command -v x-terminal-emulator >/dev/null 2>&1; then
+  x-terminal-emulator -e sh -c "cat '$OUT'; echo; echo '按 Enter 關閉'; read x"
+else
+  echo "沒有可以顯示視窗的工具,報告在 $OUT" >&2
+  exit 1
+fi

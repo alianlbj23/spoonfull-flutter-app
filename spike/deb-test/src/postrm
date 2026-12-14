@@ -1,0 +1,18 @@
+#!/bin/sh
+# 移除時把 postinst 放到使用者桌面的圖示也拿掉
+set -u
+STATE=/var/lib/spoonfull-deb-test
+case "${1:-}" in
+  remove|purge)
+    if [ -f "$STATE/desktop-icons" ]; then
+      while IFS= read -r f; do
+        rm -f "$f"
+      done < "$STATE/desktop-icons"
+    fi
+    rm -rf "$STATE"
+    ;;
+esac
+if [ "${1:-}" = purge ]; then
+  rm -f /var/log/spoonfull-deb-test.log
+fi
+exit 0

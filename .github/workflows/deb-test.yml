@@ -1,0 +1,41 @@
+# 實驗用 (只存在 spike/deb-test 分支,不會合併到 main):
+# 打包 spike/deb-test 的測試用 .deb,發佈成 pre-release `deb-test`,方便在 Jetson / Pi 5 / Ubuntu 上用瀏覽器下載測試。
+# pre-release 不會變成 "Latest",不影響 App 自動更新用的 releases/latest/download/version.json。
+name: Deb test (spike)
+
+on:
+  push:
+    branches: [spike/deb-test]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: deb-test
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Build .deb
+        run: |
+          bash spike/deb-test/build.sh assets/icon/app_icon.png
+          dpkg-deb --info spike/deb-test/out/*.deb
+          dpkg-deb --contents spike/deb-test/out/*.deb
+
+      # 每次重建都換掉同一個 pre-release,下載網址固定
+      - name: Publish pre-release deb-test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view deb-test >/dev/null 2>&1; then
+            gh release delete deb-test --yes --cleanup-tag
+          fi
+          gh release create deb-test spike/deb-test/out/*.deb \
+            --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "安裝方式實驗 (測試用,可刪除)" \
+            --notes "測試用 .deb:用瀏覽器下載後在檔案管理員點兩下,回報發生什麼事。說明見 spike/deb-test/README.md。"
