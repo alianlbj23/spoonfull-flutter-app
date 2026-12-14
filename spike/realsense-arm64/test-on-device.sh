@@ -49,7 +49,7 @@ versions() {
   (. /etc/os-release && echo "$PRETTY_NAME")
   tr -d '\0' 2>/dev/null < /proc/device-tree/model && echo
   echo "--- 實際載入的 librealsense (確認沒有用到 /usr/local 裡自己編的那份)"
-  find "$HERE/python/lib" -path '*pyrealsense2*' -name '*.so*' -type f -exec ldd {} \; | grep -E 'realsense|usb|not found'
+  find "$HERE/python/lib" -path '*pyrealsense2*' \( -name '*.so' -o -name '*.so.[0-9]*' \) -type f -exec ldd {} \; | grep -E 'realsense|usb|not found'
 }
 
 run_app() {

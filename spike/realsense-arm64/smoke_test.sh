@@ -17,14 +17,14 @@ print("pyrealsense2", m.__version__, "| numpy", numpy.__version__, "| cv2", cv2.
 print("devices:", len(m.context().query_devices()))
 EOF
 
-echo "== 2/4 pyrealsense2 的動態連結 (不能有 not found)"
+echo "== 2/4 pyrealsense2 的動態連結 (不能有 not found;略過只有除錯資訊的 .so.debug)"
 missing=0
 while IFS= read -r so; do
   echo "-- ${so#"$B"/}"
   out="$(ldd "$so")"
   echo "$out" | grep -E 'realsense|usb|not found' || true
   if echo "$out" | grep -q 'not found'; then missing=1; fi
-done < <(find "$B/python/lib" -path '*pyrealsense2*' -name '*.so*' -type f)
+done < <(find "$B/python/lib" -path '*pyrealsense2*' \( -name '*.so' -o -name '*.so.[0-9]*' \) -type f)
 [[ $missing -eq 0 ]] || { echo "有找不到的動態函式庫" >&2; exit 1; }
 
 echo "== 3/4 bridge --mock --probe"
