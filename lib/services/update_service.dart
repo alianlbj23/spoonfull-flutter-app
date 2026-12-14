@@ -58,6 +58,69 @@ enum UpdateStatus {
   installing,
 }
 
+/// 「檢查更新」按鈕的結果。
+enum UpdateCheckOutcome {
+  /// 本機編譯的版本、不支援的平台或安裝目錄不能寫入:不會自我更新。
+  disabled,
+
+  /// 沒有可安裝的新版 (已是最新、最新版曾被退回,或沒有這個平台的檔案)。
+  upToDate,
+
+  /// 新版已下載並驗證,可以按「立即更新」。
+  ready,
+
+  /// 檢查或下載失敗,見 [UpdateCheckResult.failure]。
+  failed,
+}
+
+/// 失敗的原因,給畫面顯示白話說明。
+enum UpdateFailure {
+  /// 連不到更新伺服器 (沒網路、逾時、HTTP 錯誤)。
+  network,
+
+  /// 下載的檔案與 version.json 的 SHA-256 不符。
+  checksum,
+
+  /// 其他 (磁碟空間、解壓縮失敗等),細節在 log。
+  other,
+}
+
+class UpdateCheckResult {
+  const UpdateCheckResult(this.outcome, {this.build, this.failure});
+
+  final UpdateCheckOutcome outcome;
+
+  /// [UpdateCheckOutcome.ready] 時是新版的 build。
+  final int? build;
+
+  /// [UpdateCheckOutcome.failed] 時的原因。
+  final UpdateFailure? failure;
+}
+
+/// 「立即更新」按鈕的結果。
+enum UpdateInstallOutcome {
+  /// 已安裝,正在重新啟動。
+  installed,
+
+  /// 正在拍照或上傳,這時不安裝;新版保留,之後可以再按。
+  busy,
+
+  /// 沒有已下載的新版。
+  nothingReady,
+
+  /// 安裝失敗,舊檔已換回。
+  failed,
+}
+
+/// 下載的檔案與 version.json 的 SHA-256 不符。
+class UpdateChecksumException implements Exception {
+  const UpdateChecksumException(this.file);
+  final String file;
+
+  @override
+  String toString() => '$file: checksum mismatch';
+}
+
 /// 解壓縮 [archive] 到 [target] (預設用系統的 `tar`,Windows 10 以上內建且可解 zip)。
 typedef UpdateExtractor = Future<void> Function(File archive, Directory target);
 
@@ -141,11 +204,17 @@ class UpdateService {
 
   final ValueNotifier<UpdateStatus> status = ValueNotifier(UpdateStatus.idle);
 
+  /// 已下載、驗證好,等著安裝的新版 build;沒有時是 null。主畫面據此顯示「有新版本」。
+  final ValueNotifier<int?> availableBuild = ValueNotifier(null);
+
   StreamSubscription<bool>? _sub;
   Timer? _timer;
   Timer? _retry;
   Timer? _healthy;
-  bool _running = false;
+
+  /// 正在檢查 / 下載 / 安裝;完成時 complete。同一時間只做一件,避免下載兩份。
+  Completer<void>? _runDone;
+  bool get _running => _runDone != null;
   Directory? _staged;
   int _stagedBuild = 0;
   int _installFailures = 0;
@@ -220,34 +289,111 @@ class UpdateService {
     unawaited(check());
   }
 
+  void _beginRun() => _runDone = Completer<void>();
+
+  void _endRun() {
+    final done = _runDone;
+    _runDone = null;
+    done?.complete();
+  }
+
+  /// 等目前的檢查 / 下載 / 安裝做完。
+  Future<void> _waitForRun() async {
+    while (_runDone != null) {
+      await _runDone!.future;
+    }
+  }
+
   /// 檢查一次;有新版就下載,閒置時安裝並重新啟動。失敗只記 log,下次再試。
   Future<void> check() async {
     if (!enabled || _running) return;
     if (_installFailures >= _maxInstallFailures) return;
-    _running = true;
+    _beginRun();
     try {
-      if (_staged == null) {
-        final manifest = await _fetchManifest();
-        if (manifest.build <= currentBuild) return;
-        if (manifest.build == _readBuild(badBuildMarker)) {
-          Log.i('update: build ${manifest.build} was rolled back, skipping');
-          return;
-        }
-        final asset = manifest.assets[platform];
-        if (asset == null) return;
-        Log.i('update: build ${manifest.build} available (have $currentBuild)');
-        status.value = UpdateStatus.downloading;
-        _staged = await _download(asset);
-        _stagedBuild = manifest.build;
-        status.value = UpdateStatus.ready;
-      }
+      final result = await _stage();
+      if (result.outcome != UpdateCheckOutcome.ready) return;
       await _installWhenIdle();
     } on Object catch (e) {
       Log.e('update check failed', e);
       if (_staged == null) status.value = UpdateStatus.idle;
     } finally {
-      _running = false;
+      _endRun();
     }
+  }
+
+  /// 「檢查更新」按鈕:馬上檢查,有新版就下載並驗證,但不安裝 (使用者按「立即更新」才裝;
+  /// 沒按的話,閒置時一樣會自動安裝)。自動檢查正在跑時等它做完,不會下載兩份。
+  Future<UpdateCheckResult> checkNow() async {
+    if (!enabled) return const UpdateCheckResult(UpdateCheckOutcome.disabled);
+    await _waitForRun();
+    _beginRun();
+    try {
+      return await _stage();
+    } on Object catch (e) {
+      Log.e('manual update check failed', e);
+      if (_staged == null) status.value = UpdateStatus.idle;
+      return UpdateCheckResult(
+        UpdateCheckOutcome.failed,
+        failure: classifyFailure(e),
+      );
+    } finally {
+      _endRun();
+    }
+  }
+
+  /// 「立即更新」按鈕:不等閒置,馬上安裝已下載的新版並重新啟動。
+  /// 正在拍照或上傳時不安裝 ([UpdateInstallOutcome.busy])。
+  Future<UpdateInstallOutcome> installNow() async {
+    if (!enabled) return UpdateInstallOutcome.nothingReady;
+    await _waitForRun();
+    if (_staged == null) return UpdateInstallOutcome.nothingReady;
+    if (isBusy()) return UpdateInstallOutcome.busy;
+    _beginRun();
+    try {
+      await _installAndRestart();
+      return UpdateInstallOutcome.installed;
+    } on Object catch (e) {
+      Log.e('manual update install failed', e);
+      return UpdateInstallOutcome.failed;
+    } finally {
+      _endRun();
+    }
+  }
+
+  static UpdateFailure classifyFailure(Object e) => switch (e) {
+    UpdateChecksumException() => UpdateFailure.checksum,
+    SocketException() ||
+    HttpException() ||
+    TimeoutException() ||
+    http.ClientException() => UpdateFailure.network,
+    _ => UpdateFailure.other,
+  };
+
+  /// 查 version.json,有可安裝的新版就下載並驗證 (已下載過就不再下載)。不安裝。
+  /// 失敗時丟出例外。
+  Future<UpdateCheckResult> _stage() async {
+    if (_staged != null) {
+      return UpdateCheckResult(UpdateCheckOutcome.ready, build: _stagedBuild);
+    }
+    const upToDate = UpdateCheckResult(UpdateCheckOutcome.upToDate);
+    final manifest = await _fetchManifest();
+    if (manifest.build <= currentBuild) return upToDate;
+    if (manifest.build == _readBuild(badBuildMarker)) {
+      Log.i('update: build ${manifest.build} was rolled back, skipping');
+      return upToDate;
+    }
+    final asset = manifest.assets[platform];
+    if (asset == null) {
+      Log.i('update: build ${manifest.build} has no $platform asset');
+      return upToDate;
+    }
+    Log.i('update: build ${manifest.build} available (have $currentBuild)');
+    status.value = UpdateStatus.downloading;
+    _staged = await _download(asset);
+    _stagedBuild = manifest.build;
+    status.value = UpdateStatus.ready;
+    availableBuild.value = manifest.build;
+    return UpdateCheckResult(UpdateCheckOutcome.ready, build: manifest.build);
   }
 
   bool get _idle {
@@ -264,6 +410,11 @@ class UpdateService {
       });
       return;
     }
+    await _installAndRestart();
+  }
+
+  /// 安裝已下載的新版並重新啟動。失敗時檔案已換回舊版,丟出例外。
+  Future<void> _installAndRestart() async {
     status.value = UpdateStatus.installing;
     // 讓使用者看到更新提示;提示會擋住觸控,這段時間不會開始新的操作。
     await Future<void>.delayed(installNotice);
@@ -273,6 +424,7 @@ class UpdateService {
       // 檔案已換回舊版。拿掉提示讓使用者繼續操作,下次檢查重新下載。
       _installFailures++;
       _staged = null;
+      availableBuild.value = null;
       _cleanLeftovers();
       status.value = UpdateStatus.idle;
       rethrow;
@@ -319,7 +471,7 @@ class UpdateService {
       // Release 的檔案是一個一個換的:檔案與 version.json 不一致時這裡會擋下,下次再試。
       final digest = (await sha256.bind(archive.openRead()).first).toString();
       if (digest != asset.sha256) {
-        throw StateError('${asset.file}: checksum mismatch');
+        throw UpdateChecksumException(asset.file);
       }
 
       final files = Directory(p.join(staging.path, 'files'))..createSync();
