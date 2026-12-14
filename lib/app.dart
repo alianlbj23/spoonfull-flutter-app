@@ -11,6 +11,7 @@ import 'state/record_state.dart';
 import 'state/sync_state.dart';
 import 'ui/screens/welcome_screen.dart';
 import 'ui/widgets/design_canvas.dart';
+import 'ui/widgets/update_controls.dart';
 import 'ui/widgets/update_overlay.dart';
 
 class SpoonfullApp extends StatelessWidget {
@@ -67,6 +68,11 @@ class SpoonfullApp extends StatelessWidget {
             child: Stack(
               children: [
                 child!,
+                UpdateAvailableBanner(
+                  available: services.updates.availableBuild,
+                  status: services.updates.status,
+                  onInstall: services.updates.installNow,
+                ),
                 UpdateOverlay(status: services.updates.status),
               ],
             ),

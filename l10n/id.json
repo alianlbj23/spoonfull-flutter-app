@@ -509,5 +509,19 @@
  "這一餐已經拍過餐後。上傳這張餐前之後,那張餐後會作廢,要重新拍餐後。\n確定要上傳嗎?": "Makan ini sudah ada foto sesudah. Setelah foto sebelum ini diunggah, foto sesudah itu dibatalkan dan harus difoto lagi.\nTetap unggah?",
  "這一餐已經拍過餐後:上傳這張餐前後,那張餐後會作廢,要重新拍餐後": "Makan ini sudah ada foto sesudah: mengunggah foto sebelum ini membatalkannya, foto sesudah harus diulang",
  "重拍餐前,餐後會作廢": "Ulang foto sebelum membatalkan foto sesudah",
- "餐後會作廢": "Foto sesudah akan dibatalkan"
+ "餐後會作廢": "Foto sesudah akan dibatalkan",
+ "開發版不會自動更新": "Versi pengembangan tidak diperbarui otomatis",
+ "已是最新版本": "Sudah versi terbaru",
+ "有新版本 build {build},可以立即更新": "Versi baru build {build} siap. Anda bisa memperbarui sekarang",
+ "連不到更新伺服器,請確認網路後再試": "Tidak dapat terhubung ke server pembaruan. Periksa jaringan lalu coba lagi",
+ "下載的檔案驗證失敗,請稍後再試": "File yang diunduh gagal diverifikasi. Silakan coba lagi nanti",
+ "檢查更新失敗,請稍後再試": "Gagal memeriksa pembaruan. Silakan coba lagi nanti",
+ "正在拍照或上傳,完成後再按「立即更新」": "Sedang memotret atau mengunggah. Tekan \"Perbarui sekarang\" setelah selesai",
+ "沒有可安裝的新版本": "Tidak ada versi baru untuk dipasang",
+ "更新失敗,已保留目前版本,稍後會自動再試": "Pembaruan gagal. Versi saat ini dipertahankan dan akan dicoba lagi otomatis nanti",
+ "下載新版本中…": "Mengunduh versi baru…",
+ "檢查中…": "Memeriksa…",
+ "立即更新": "Perbarui sekarang",
+ "檢查更新": "Periksa pembaruan",
+ "有新版本 (build {build})": "Versi baru (build {build})"
 }

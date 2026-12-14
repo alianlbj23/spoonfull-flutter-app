@@ -509,5 +509,19 @@
  "這一餐已經拍過餐後。上傳這張餐前之後,那張餐後會作廢,要重新拍餐後。\n確定要上傳嗎?": "Bữa này đã có ảnh sau. Sau khi tải ảnh trước này lên, ảnh sau đó sẽ bị hủy và phải chụp lại.\nVẫn tải lên?",
  "這一餐已經拍過餐後:上傳這張餐前後,那張餐後會作廢,要重新拍餐後": "Bữa này đã có ảnh sau: tải ảnh trước này lên sẽ hủy ảnh đó, phải chụp lại ảnh sau",
  "重拍餐前,餐後會作廢": "Chụp lại ảnh trước sẽ hủy ảnh sau",
- "餐後會作廢": "Ảnh sau sẽ bị hủy"
+ "餐後會作廢": "Ảnh sau sẽ bị hủy",
+ "開發版不會自動更新": "Bản phát triển không tự cập nhật",
+ "已是最新版本": "Đã là phiên bản mới nhất",
+ "有新版本 build {build},可以立即更新": "Có phiên bản mới build {build}, có thể cập nhật ngay",
+ "連不到更新伺服器,請確認網路後再試": "Không kết nối được máy chủ cập nhật. Vui lòng kiểm tra mạng rồi thử lại",
+ "下載的檔案驗證失敗,請稍後再試": "Tệp tải về không qua được bước kiểm tra. Vui lòng thử lại sau",
+ "檢查更新失敗,請稍後再試": "Kiểm tra cập nhật thất bại. Vui lòng thử lại sau",
+ "正在拍照或上傳,完成後再按「立即更新」": "Đang chụp ảnh hoặc tải lên. Hãy nhấn \"Cập nhật ngay\" sau khi xong",
+ "沒有可安裝的新版本": "Không có phiên bản mới để cài đặt",
+ "更新失敗,已保留目前版本,稍後會自動再試": "Cập nhật thất bại. Đã giữ phiên bản hiện tại, sẽ tự thử lại sau",
+ "下載新版本中…": "Đang tải phiên bản mới…",
+ "檢查中…": "Đang kiểm tra…",
+ "立即更新": "Cập nhật ngay",
+ "檢查更新": "Kiểm tra cập nhật",
+ "有新版本 (build {build})": "Có phiên bản mới (build {build})"
 }
