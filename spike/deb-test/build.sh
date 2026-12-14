@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 組出實驗用 .deb。Architecture: all → 同一個檔案 arm64 / x64 都能裝。
+# control 一律用英文:0.0.1 的中文說明在 KDE 點兩下時被當成 Latin-1 顯示成亂碼。
 # 用 xz 壓縮:Ubuntu 24.04 的 dpkg-deb 預設 zstd,Pi OS Bookworm / Ubuntu 22.04 (JetPack 6) 的舊 dpkg 不一定讀得懂。
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -10,14 +11,15 @@ install -d "$PKG/DEBIAN" "$PKG/usr/bin" "$PKG/usr/share/applications" "$PKG/usr/
 
 cat > "$PKG/DEBIAN/control" <<'EOF'
 Package: spoonfull-deb-test
-Version: 0.0.1
+Version: 0.0.2
 Architecture: all
 Section: misc
 Priority: optional
 Maintainer: Spoonfull <noreply@example.invalid>
-Description: Spoonfull 安裝方式實驗 (可刪除)
- 只用來測試「瀏覽器下載 .deb 後點兩下」在 Jetson / Pi 5 / Ubuntu 上的行為。
- 會在選單與桌面放一個圖示,並記錄安裝環境到 /var/log/spoonfull-deb-test.log。
+Description: Spoonfull install experiment (safe to remove)
+ Tests what happens when a browser-downloaded .deb is double-clicked on
+ Jetson / Raspberry Pi 5 / Ubuntu. Adds a menu and desktop icon and logs
+ the install environment to /var/log/spoonfull-deb-test.log.
 EOF
 
 install -m 755 "$HERE/src/postinst" "$PKG/DEBIAN/postinst"
@@ -37,4 +39,4 @@ Categories=Utility;
 EOF
 
 mkdir -p "$HERE/out"
-fakeroot dpkg-deb -Zxz --build "$PKG" "$HERE/out/spoonfull-deb-test_0.0.1_all.deb"
+fakeroot dpkg-deb -Zxz --build "$PKG" "$HERE/out/spoonfull-deb-test_0.0.2_all.deb"
