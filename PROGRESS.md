@@ -1,8 +1,38 @@
 # 進度紀錄
 
-最後更新:2026-12-07
+最後更新:2026-12-14
 
 > 接手的人先看 [docs/HANDOFF.md](docs/HANDOFF.md):目前狀態、進行中的工作、環境注意事項。
+
+## 進行中:一鍵安裝 (Linux 先做) (2026-12-14)
+
+目標:非本科系的人從瀏覽器下載**一個檔案、點兩下**就裝好,不用開終端機、不用 clone 專案、不用跑 `deploy/spoonfull.py`。相機驅動也要在畫面上自動裝,有進度條與白話的錯誤說明。
+
+### 已確定
+- 平台順序:先做 Linux (Jetson、Pi 5 為主,Ubuntu 桌機也要);Windows、Mac 之後再做,兩者也都要接相機與秤。
+- 使用者從瀏覽器下載 GitHub 上的檔案,安裝時有網路。
+- 相機驅動由 GitHub 先準備好,機台下載就能用,不在機台上編 librealsense (`build-librealsense.sh` 留作特殊機器的備案)。
+- 機台都是新系統:Pi OS Trixie、JetPack 7、Ubuntu 24.04 (glibc 2.38 以上)。
+
+### 實驗 1:點兩下 `.deb` (分支 `spike/deb-test`,pre-release `deb-test`)
+- 已測:Ubuntu 24.04 **KDE** x64。點兩下由 QApt (`qaptworker3`) 安裝,跳圖形化密碼視窗,成功。
+- `.deb` 的 control 欄位要用英文:中文 Description 在 QApt 被當成 Latin-1 顯示成亂碼 (0.0.1 → 0.0.2 修正)。
+- postinst 拿不到 `DISPLAY` / `SUDO_USER` (QApt 安裝時是空的),要用 `loginctl` 找登入中的桌面使用者;這樣放桌面圖示、標記信任都成功。
+- **裝完自動開視窗失敗**:zenity 報 `This option is not available`。推測是 QApt 環境沒有語系 (C locale) 讓中文參數解析失敗;終端機 `sudo apt install` 時正常。待驗證 (0.0.3 加讀 `/etc/default/locale`,尚未推)。
+- 還沒測:GNOME 版 Ubuntu、Pi 5、Jetson 的點兩下行為。
+
+### 實驗 2:GitHub 準備好的 arm64 相機套件 (分支 `spike/realsense-arm64`,pre-release `rs-test`)
+- PyPI 現在有官方 aarch64 `pyrealsense2` (2.59.2),librealsense 已靜態連在裡面 (RSUSB,只依賴系統 libusb / libudev),**不用編譯**。
+- 套件:可攜式 CPython 3.12.16 (python-build-standalone) + pyrealsense2 2.59.2.11152 + numpy 2.5.5 + opencv-python 4.14.0.94 + `realsense_bridge.py` / `realsense_tool.py` + librealsense v2.59.2 udev 規則。組裝 18 秒,下載 125 MB,解開 378 MB。
+- **限制**:aarch64 wheel 雖標 manylinux2014,實際需要 GLIBC 2.38 / GLIBCXX 3.4.32 → Pi OS Bookworm、JetPack 6 不能用。CI 改用 `ubuntu-24.04-arm`。
+- App 不用改架構:`SPOONFULL_PYTHON` / `SPOONFULL_REALSENSE_BRIDGE` 已能指到套件內的 Python 與 bridge。
+- CI smoke test (無相機:載入、ldd、`--mock` probe / 拍照格式) 通過;release 說明不論成敗都附上輸出 (公開 API 讀得到,不用登入看 Actions log)。
+- 實機 (Ubuntu 24.04 x64 伺服器,同版本 x64 套件):smoke test 通過;沒接相機時 `--probe` 正確回 `found: false` / 結束碼 2;和系統原本的 pyrealsense2 2.56.3 互不干擾。
+- 還沒測:**接上 D435f 的真實偵測與拍照** (Pi 5 / Jetson / 伺服器都還沒接相機)。
+
+### 下一步
+1. 接相機測實驗 2;Pi 5、Jetson 測實驗 1。
+2. 寫正式設計文件 (安裝精靈的畫面流程、`.deb` 內容、相機套件下載與驗證、kiosk 設定、已安裝時的檢查 / 修復)。
 
 ## 已完成
 
