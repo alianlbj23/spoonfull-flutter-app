@@ -44,6 +44,7 @@ class CameraRuntimeSetup extends ChangeNotifier {
     required this.connectivity,
     required this.source,
     required this.probe,
+    this.systemProbe,
     this.retryInterval = AppConstants.cameraRuntimeRetryInterval,
     this.probeInterval = AppConstants.cameraRuntimeProbeInterval,
     this.notFoundHintAfter = AppConstants.cameraRuntimeNotFoundHintAfter,
@@ -56,6 +57,9 @@ class CameraRuntimeSetup extends ChangeNotifier {
 
   /// 偵測相機 (bridge `--probe`);找不到時丟例外。
   final Future<RealSenseInfo> Function() probe;
+
+  /// 用系統的 python3 偵測相機 (確認換用相機元件時比對用,[CameraRuntimeInstaller.checkSwitch])。
+  final Future<RealSenseInfo> Function()? systemProbe;
   final Duration retryInterval;
   final Duration probeInterval;
   final Duration notFoundHintAfter;
@@ -106,8 +110,10 @@ class CameraRuntimeSetup extends ChangeNotifier {
     }
     if (_closed) return;
     switch (action) {
-      case CameraRuntimeAction.skip:
       case CameraRuntimeAction.ready:
+        await _checkSwitch();
+        if (!_closed) _finish();
+      case CameraRuntimeAction.skip:
       case CameraRuntimeAction.useSystemDriver:
         _finish();
       case CameraRuntimeAction.installBackground:
@@ -121,6 +127,29 @@ class CameraRuntimeSetup extends ChangeNotifier {
         }
       case CameraRuntimeAction.installBlocking:
         await _install();
+    }
+  }
+
+  static Future<bool> _finds(Future<RealSenseInfo> Function() probe) async {
+    try {
+      await probe();
+      return true;
+    } on Object catch (e) {
+      Log.i('camera runtime: probe did not find a camera: $e');
+      return false;
+    }
+  }
+
+  Future<void> _checkSwitch() async {
+    final system = systemProbe;
+    try {
+      await installer.checkSwitch(
+        runtimeFinds: () => _finds(probe),
+        systemFinds: () async => system != null && await _finds(system),
+      );
+    } on Object catch (e) {
+      // 確認失敗不能擋住 App:記下來照常進 App,下次啟動再確認。
+      Log.e('camera runtime switch check failed', e);
     }
   }
 

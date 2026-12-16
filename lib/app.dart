@@ -70,6 +70,7 @@ class SpoonfullApp extends StatelessWidget {
             camera,
             runtimePython: runtime.sessionPython,
           ).probe(),
+          systemProbe: () => RealSenseCameraService(camera).probe(),
         );
       },
       child: const WelcomeScreen(),

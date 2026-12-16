@@ -52,6 +52,18 @@ class FakeCameraRuntimeInstaller implements CameraRuntimeInstaller {
   void installInBackground(ConnectivityService connectivity) =>
       backgroundCalls++;
 
+  /// checkSwitch 被呼叫時兩個 probe 的結果。
+  final List<({bool runtime, bool system})> switchChecks = [];
+
+  @override
+  Future<void> checkSwitch({
+    required Future<bool> Function() runtimeFinds,
+    required Future<bool> Function() systemFinds,
+  }) async => switchChecks.add((
+    runtime: await runtimeFinds(),
+    system: await systemFinds(),
+  ));
+
   @override
   bool takeUnsupportedNotice() {
     final available = unsupportedNoticeAvailable;

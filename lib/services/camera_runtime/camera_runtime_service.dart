@@ -95,6 +95,14 @@ abstract interface class CameraRuntimeInstaller {
 
   /// 「這版系統不支援」的提示還沒顯示過就回 true (並記下來),之後都回 false。
   bool takeUnsupportedNotice();
+
+  /// 原本驅動能用、背景裝好相機元件的機台,換用相機元件後第一次啟動時用真相機確認:
+  /// 相機元件找得到相機 → 確認完成;只有原本的驅動找得到 → 這次改回原本的驅動,下次再確認;
+  /// 都找不到 (相機沒插) → 照用相機元件,下次再確認。沒有待確認的就什麼都不做。
+  Future<void> checkSwitch({
+    required Future<bool> Function() runtimeFinds,
+    required Future<bool> Function() systemFinds,
+  });
 }
 
 /// 執行外部指令,超過 [timeout] 就砍掉子行程並丟 [TimeoutException]。
@@ -149,6 +157,9 @@ class CameraRuntimeService implements CameraRuntimeInstaller {
   static const oldDirName = 'camera-runtime.old';
   static const versionFileName = 'camera-version';
   static const unsupportedMarker = 'camera-runtime.unsupported-shown';
+
+  /// 背景安裝完成 (機台原本的驅動能用) 時寫入;換用後用真相機確認過才刪 ([checkSwitch])。
+  static const verifySwitchMarker = 'camera-runtime.verify-switch';
 
   /// 相機元件的 Python 要加的參數:不讀 ~/.local 與 PYTHON* 環境變數,不讓機器上的套件混進來。
   static const pythonArgs = ['-s', '-E'];
@@ -538,6 +549,7 @@ class CameraRuntimeService implements CameraRuntimeInstaller {
         _shared().then(
           (_) {
             _backgroundDone = true;
+            _writeVerifySwitchMarker();
             unawaited(_backgroundSub?.cancel());
             _backgroundSub = null;
           },
@@ -551,6 +563,49 @@ class CameraRuntimeService implements CameraRuntimeInstaller {
       if (online) attempt();
     });
     attempt();
+  }
+
+  File get _verifySwitchFile => File(p.join(baseDir.path, verifySwitchMarker));
+
+  void _writeVerifySwitchMarker() {
+    try {
+      _verifySwitchFile.writeAsStringSync(
+        '${DateTime.now().toIso8601String()}\n',
+      );
+    } on FileSystemException catch (e) {
+      Log.e('camera runtime: cannot write $verifySwitchMarker', e);
+    }
+  }
+
+  @override
+  Future<void> checkSwitch({
+    required Future<bool> Function() runtimeFinds,
+    required Future<bool> Function() systemFinds,
+  }) async {
+    if (_sessionPython == null || !_verifySwitchFile.existsSync()) return;
+    if (await runtimeFinds()) {
+      Log.i('camera runtime: camera found with the runtime, switch confirmed');
+      try {
+        _verifySwitchFile.deleteSync();
+      } on FileSystemException catch (e) {
+        Log.e('camera runtime: cannot remove $verifySwitchMarker', e);
+      }
+      return;
+    }
+    if (await systemFinds()) {
+      Log.e(
+        'camera runtime: camera found only with the system python; '
+        'using the system driver this run',
+      );
+      _sessionPython = null;
+      state.value = const CameraRuntimeState(
+        CameraRuntimeStateKind.systemDriver,
+      );
+      return;
+    }
+    Log.i(
+      'camera runtime: no camera to confirm the switch with, retry next start',
+    );
   }
 
   @override

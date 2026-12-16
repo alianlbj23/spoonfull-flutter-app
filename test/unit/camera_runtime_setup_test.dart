@@ -49,6 +49,24 @@ void main() {
     });
   });
 
+  test('ready → camera switch is checked with both probes before done', () {
+    fakeAsync((async) {
+      probe.found = false;
+      final s = CameraRuntimeSetup(
+        installer: installer,
+        connectivity: connectivity,
+        source: CameraSource.realsense,
+        probe: probe.call,
+        systemProbe: () async => fakeCamera,
+      );
+      s.start();
+      async.flushMicrotasks();
+      expect(installer.switchChecks, [(runtime: false, system: true)]);
+      expect(s.phase, CameraSetupPhase.done);
+      s.dispose();
+    });
+  });
+
   test('useSystemDriver and skip → done', () {
     fakeAsync((async) {
       for (final a in [

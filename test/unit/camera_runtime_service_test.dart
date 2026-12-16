@@ -234,7 +234,8 @@ void main() {
     });
 
     test('TLS handshake failure (SSL proxy, clock wrong) → network', () async {
-      manifestBody = () => const HandshakeException('certificate not yet valid');
+      manifestBody = () =>
+          const HandshakeException('certificate not yet valid');
       final e = await installFails(service());
       expect(e.kind, CameraRuntimeFailure.network);
     });
@@ -430,6 +431,81 @@ void main() {
       connectivity.online = true;
       await until(() => s.state.value.kind == CameraRuntimeStateKind.ready);
       expect(assetAttempts, 2);
+    });
+  });
+
+  group('switch check (machines that had a working driver)', () {
+    File marker() =>
+        File(p.join(baseDir.path, CameraRuntimeService.verifySwitchMarker));
+
+    Future<void> checkSwitch(
+      CameraRuntimeService s, {
+      required bool runtime,
+      required bool system,
+      List<String>? probes,
+    }) => s.checkSwitch(
+      runtimeFinds: () async {
+        probes?.add('runtime');
+        return runtime;
+      },
+      systemFinds: () async {
+        probes?.add('system');
+        return system;
+      },
+    );
+
+    test('background install marks the switch for a camera check', () async {
+      final s = service();
+      s.installInBackground(FakeConnectivityService());
+      await until(() => s.state.value.kind == CameraRuntimeStateKind.ready);
+      expect(marker().existsSync(), isTrue);
+    });
+
+    test('foreground install does not need a switch check', () async {
+      await service().install();
+      expect(marker().existsSync(), isFalse);
+    });
+
+    test('runtime finds the camera → check done, runtime kept', () async {
+      writeInstalled('camera-runtime', 1);
+      marker().writeAsStringSync('');
+      final s = service();
+      final probes = <String>[];
+      await checkSwitch(s, runtime: true, system: true, probes: probes);
+      expect(probes, ['runtime']);
+      expect(marker().existsSync(), isFalse);
+      expect(s.sessionPython?.executable, runtimePath('python/bin/python3'));
+    });
+
+    test('only the system driver finds the camera → system python this run, check kept', () async {
+      writeInstalled('camera-runtime', 1);
+      marker().writeAsStringSync('');
+      final s = service();
+      await checkSwitch(s, runtime: false, system: true);
+      expect(s.sessionPython, isNull);
+      expect(marker().existsSync(), isTrue);
+      expect(s.state.value.kind, CameraRuntimeStateKind.systemDriver);
+    });
+
+    test('camera not plugged in → runtime kept, check kept', () async {
+      writeInstalled('camera-runtime', 1);
+      marker().writeAsStringSync('');
+      final s = service();
+      await checkSwitch(s, runtime: false, system: false);
+      expect(s.sessionPython?.executable, runtimePath('python/bin/python3'));
+      expect(marker().existsSync(), isTrue);
+    });
+
+    test('no pending check → no probe', () async {
+      writeInstalled('camera-runtime', 1);
+      final probes = <String>[];
+      await checkSwitch(
+        service(),
+        runtime: false,
+        system: true,
+        probes: probes,
+      );
+      expect(probes, isEmpty);
     });
   });
 
