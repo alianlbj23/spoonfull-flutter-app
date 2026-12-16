@@ -233,6 +233,12 @@ void main() {
       );
     });
 
+    test('TLS handshake failure (SSL proxy, clock wrong) → network', () async {
+      manifestBody = () => const HandshakeException('certificate not yet valid');
+      final e = await installFails(service());
+      expect(e.kind, CameraRuntimeFailure.network);
+    });
+
     test('manifest HTTP 404 → network', () async {
       manifestStatus = 404;
       final e = await installFails(service());

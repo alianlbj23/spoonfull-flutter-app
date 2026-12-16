@@ -409,6 +409,8 @@ class CameraRuntimeService implements CameraRuntimeInstaller {
   static CameraRuntimeException _classify(Object e) => switch (e) {
     CameraRuntimeException() => e,
     SocketException() ||
+    // SSL 檢查的 proxy、攔截 HTTPS 的登入頁、開機時鐘還沒同步 (憑證「尚未生效」)
+    TlsException() ||
     HttpException() ||
     TimeoutException() ||
     http.ClientException() => CameraRuntimeException(
