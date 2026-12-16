@@ -125,7 +125,8 @@ jobs:
 
   camera-runtime-publish:
     if: github.event_name != 'pull_request'
-    needs: camera-runtime
+    # 發佈後不能再改:測試 (含 VERSION 與 App 常數一致) 沒過就不發佈
+    needs: [check, camera-runtime]
     runs-on: ubuntu-latest
     permissions:
       contents: write
