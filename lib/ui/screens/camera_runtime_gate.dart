@@ -150,6 +150,8 @@ class _CameraRuntimeScreen extends StatelessWidget {
       case CameraSetupPhase.installing:
         final p = setup.progress;
         final total = p?.total ?? 0;
+        // 只有下載有真的進度;檢查、解開、測試可能要好幾分鐘,用會動的進度條,滿格會像當掉。
+        final downloading = p != null && p.stage == CameraRuntimeStage.download;
         return [
           title(tr('正在安裝相機元件')),
           message(
@@ -164,7 +166,7 @@ class _CameraRuntimeScreen extends StatelessWidget {
             child: SizedBox(
               width: 640,
               child: LinearProgressIndicator(
-                value: p?.fraction,
+                value: downloading ? p.fraction : null,
                 minHeight: 18,
                 color: AppColors.navy,
                 backgroundColor: AppColors.arrowTint,
@@ -182,10 +184,13 @@ class _CameraRuntimeScreen extends StatelessWidget {
                   CameraRuntimeStage.extract => tr('解開檔案'),
                   CameraRuntimeStage.test => tr('測試相機程式'),
                 },
-                tr('{done} / {total} MB', {
-                  'done': '${p.received ~/ 1000000}',
-                  'total': '${_mb(p.total)}',
-                }),
+                if (downloading) ...[
+                  '${(p.fraction * 100).floor()}%',
+                  tr('{done} / {total} MB', {
+                    'done': '${p.received ~/ 1000000}',
+                    'total': '${_mb(p.total)}',
+                  }),
+                ],
               ].join(' · '),
             ),
           if (setup.lastFailure == CameraRuntimeFailure.checksum)

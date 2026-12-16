@@ -57,12 +57,33 @@ void main() {
     await pumpGate(tester);
     expect(find.text('正在安裝相機元件'), findsOneWidget);
     expect(find.textContaining('大約 173 MB'), findsOneWidget);
-    expect(message(tester), '下載中 · 52 / 173 MB');
+    expect(message(tester), '下載中 · 30% · 52 / 173 MB');
+    final bar = tester.widget<LinearProgressIndicator>(
+      find.byType(LinearProgressIndicator),
+    );
+    expect(bar.value, closeTo(0.30, 0.01));
     expect(find.byKey(_childKey), findsNothing);
     installer.gate!.complete();
     await tester.pump();
     // 收掉偵測相機的計時器
     await tester.tap(find.byKey(const Key('camera-runtime-skip')));
+    await tester.pump();
+  });
+
+  testWidgets('unpacking shows a moving bar, not a full one', (tester) async {
+    installer.progress = const [
+      CameraRuntimeProgress(CameraRuntimeStage.extract, 173000000, 173000000),
+    ];
+    installer.gate = Completer();
+    await pumpGate(tester);
+    expect(message(tester), '解開檔案');
+    final bar = tester.widget<LinearProgressIndicator>(
+      find.byType(LinearProgressIndicator),
+    );
+    expect(bar.value, isNull, reason: '解開可能要好幾分鐘,滿格會像當掉');
+    await tester.tap(find.byKey(const Key('camera-runtime-skip')));
+    await tester.pump();
+    installer.gate!.complete();
     await tester.pump();
   });
 
