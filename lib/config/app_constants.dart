@@ -203,6 +203,19 @@ class AppConstants {
   /// (CI 發佈成 Release `camera-runtime-v<版本>`)。
   static const int cameraRuntimeVersion = 1;
 
+  /// 下載中這麼久沒收到任何資料就當成斷線 (不限制整體下載時間:學校網路可能很慢)。
+  static const Duration cameraRuntimeStallTimeout = Duration(seconds: 60);
+  static const Duration cameraRuntimeExtractTimeout = Duration(minutes: 10);
+
+  /// 自我測試 (載入 pyrealsense2 / numpy / cv2);Pi 的 SD 卡第一次載入較慢。
+  static const Duration cameraRuntimeSelfTestTimeout = Duration(seconds: 60);
+
+  /// getconf / df / 檢查系統 Python 這類短指令。
+  static const Duration cameraRuntimeCommandTimeout = Duration(seconds: 10);
+
+  /// 下載前檢查空間時多留的餘裕。
+  static const int cameraRuntimeDiskMarginBytes = 50 * 1024 * 1024;
+
   /// Figma 設計稿的畫布大小 (機台觸控螢幕 1024x600)。
   static const double designWidth = 1024;
   static const double designHeight = 600;
