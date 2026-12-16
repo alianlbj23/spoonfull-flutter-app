@@ -16,6 +16,7 @@ import '../../data/models/scale_calibration.dart';
 import '../../data/models/weight_reading.dart';
 import '../../l10n/l10n.dart';
 import '../calibration_log.dart';
+import '../camera_runtime/camera_runtime_plan.dart';
 import '../local_storage_service.dart';
 import 'camera_service.dart';
 import 'capture_meta.dart';
@@ -104,6 +105,7 @@ class HardwareService {
     ImagePipeline? pipeline,
     DirectoryProvider? documentsDir,
     this._calibrationLog,
+    this._cameraPython,
   }) : _fixedCamera = camera,
        _fixedScale = scale,
        _pipeline = pipeline ?? const ImagePipeline(),
@@ -113,6 +115,9 @@ class HardwareService {
   }
 
   final LocalStorageService _storage;
+
+  /// 相機元件的 Python (設計文件 §7.5);建立 RealSense 相機時才問,所以啟動時才裝好的也用得到。
+  final PythonCommand? Function()? _cameraPython;
   final CameraService? _fixedCamera;
   CameraService? _filePicker;
   final ScaleService? _fixedScale;
@@ -128,7 +133,10 @@ class HardwareService {
 
   HardwareConfig get config => _storage.hardwareConfig;
 
-  CameraService get camera => _camera ??= CameraService.create(config.camera);
+  CameraService get camera => _camera ??= CameraService.create(
+    config.camera,
+    runtimePython: _cameraPython?.call(),
+  );
 
   /// 「選擇檔案」用的來源,與相機設定無關。
   CameraService get filePicker =>

@@ -13,6 +13,7 @@ import '../../config/app_constants.dart';
 import '../../core/errors/app_exception.dart';
 import '../../core/utils/logger.dart';
 import '../../data/models/hardware_config.dart';
+import '../camera_runtime/camera_runtime_plan.dart';
 import '../../l10n/l10n.dart';
 import 'bridge_protocol.dart';
 import 'capture_meta.dart';
@@ -135,11 +136,13 @@ abstract class CameraService implements CaptureSource {
     ProcessRunner? runner,
     ProcessStarter? starter,
     ImagePicker? picker,
+    PythonCommand? runtimePython,
   }) => switch (settings.source) {
     CameraSource.realsense => RealSenseCameraService(
       settings,
       runner: runner,
       starter: starter,
+      runtimePython: runtimePython,
     ),
     CameraSource.picker => ImagePickerCameraService(picker: picker),
   };
@@ -200,6 +203,7 @@ class RealSenseInfo {
 ///
 /// 環境變數:`SPOONFULL_REALSENSE_BRIDGE` 指定 bridge 路徑、`SPOONFULL_PYTHON`
 /// 指定 python 執行檔、`SPOONFULL_REALSENSE_MOCK=1` 沒有相機時用合成影像。
+/// 沒有指定 python 時,有相機元件 ([runtimePython],設計文件 §7.5) 就用它,否則用系統的 `python3`。
 class RealSenseCameraService extends CameraService {
   RealSenseCameraService(
     this.settings, {
@@ -209,6 +213,7 @@ class RealSenseCameraService extends CameraService {
     String? python,
     bool? mock,
     Map<String, String>? environment,
+    this.runtimePython,
   }) : _run = runner ?? _defaultRunner,
        _start = starter ?? Process.start,
        _env = environment ?? Platform.environment,
@@ -224,13 +229,29 @@ class RealSenseCameraService extends CameraService {
   final String? _pythonOverride;
   final bool? _mockOverride;
 
+  /// 相機元件的 Python (`-s -E`);沒裝時 null。
+  final PythonCommand? runtimePython;
+
   /// bridge 的檔名;隨 App 一起發佈 (pubspec assets),也可裝在 /opt/spoonfull。
   static const bridgeFileName = 'realsense_bridge.py';
 
   /// 機台安裝路徑 (deploy/spoonfull.py 的「安裝 / 更新機台」)。
   static const installedBridgePath = '/opt/spoonfull/$bridgeFileName';
 
-  String get python => _pythonOverride ?? _env['SPOONFULL_PYTHON'] ?? 'python3';
+  String? get _explicitPython {
+    final env = _env['SPOONFULL_PYTHON'];
+    return _pythonOverride ?? (env != null && env.isNotEmpty ? env : null);
+  }
+
+  /// 執行 bridge 的 python:指定的 (`SPOONFULL_PYTHON`) → 相機元件 → `python3`。
+  String get python =>
+      _explicitPython ?? runtimePython?.executable ?? 'python3';
+
+  /// 放在 bridge 路徑前面的 python 參數;只有用相機元件的 Python 時才有 (`-s -E`)。
+  List<String> get pythonArgs =>
+      _explicitPython == null && runtimePython != null
+      ? runtimePython!.args
+      : const [];
 
   bool get mock => _mockOverride ?? _env['SPOONFULL_REALSENSE_MOCK'] == '1';
 
@@ -348,10 +369,10 @@ class RealSenseCameraService extends CameraService {
     }
     final ProcessResult result;
     try {
-      result = await _run(
-        python,
-        probeArgs(),
-      ).timeout(AppConstants.cameraProbeTimeout + _runnerGrace);
+      result = await _run(python, [
+        ...pythonArgs,
+        ...probeArgs(),
+      ]).timeout(AppConstants.cameraProbeTimeout + _runnerGrace);
     } on ProcessException catch (e) {
       throw _cameraError('CAMERA_UNAVAILABLE', '$python: ${e.message}');
     } on TimeoutException catch (e) {
@@ -399,10 +420,10 @@ class RealSenseCameraService extends CameraService {
 
     final ProcessResult result;
     try {
-      result = await _run(
-        python,
-        captureArgs(rgb, depth, meta, frames: frames),
-      ).timeout(AppConstants.captureTimeout + _runnerGrace);
+      result = await _run(python, [
+        ...pythonArgs,
+        ...captureArgs(rgb, depth, meta, frames: frames),
+      ]).timeout(AppConstants.captureTimeout + _runnerGrace);
     } on ProcessException catch (e) {
       throw _cameraError('CAMERA_UNAVAILABLE', '$python: ${e.message}');
     } on TimeoutException catch (e) {
@@ -572,7 +593,10 @@ class RealSensePreview extends CameraPreview {
     }
     final Process process;
     try {
-      process = await _camera._start(_camera.python, _camera.previewArgs());
+      process = await _camera._start(_camera.python, [
+        ..._camera.pythonArgs,
+        ..._camera.previewArgs(),
+      ]);
     } on ProcessException catch (e) {
       _fail(
         _cameraError('CAMERA_UNAVAILABLE', '${_camera.python}: ${e.message}'),
