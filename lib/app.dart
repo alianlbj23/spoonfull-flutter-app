@@ -5,10 +5,13 @@ import 'package:provider/provider.dart';
 import 'core/theme/app_theme.dart';
 import 'l10n/l10n.dart';
 import 'services/app_services.dart';
+import 'services/camera_runtime/camera_runtime_setup.dart';
+import 'services/hardware/camera_service.dart';
 import 'state/device_state.dart';
 import 'state/hardware_state.dart';
 import 'state/record_state.dart';
 import 'state/sync_state.dart';
+import 'ui/screens/camera_runtime_gate.dart';
 import 'ui/screens/welcome_screen.dart';
 import 'ui/widgets/design_canvas.dart';
 import 'ui/widgets/update_controls.dart';
@@ -51,6 +54,28 @@ class SpoonfullApp extends StatelessWidget {
     );
   }
 
+  /// 首頁前面先檢查相機元件,需要時自動安裝 (設計文件 §7)。
+  Widget _home() {
+    final runtime = services.cameraRuntime;
+    if (runtime == null) return const WelcomeScreen();
+    return CameraRuntimeGate(
+      createSetup: () {
+        final camera = services.storage.hardwareConfig.camera;
+        return CameraRuntimeSetup(
+          installer: runtime,
+          connectivity: services.connectivity,
+          source: camera.source,
+          // 裝好之後才建立,才會用到剛裝好的 Python
+          probe: () => RealSenseCameraService(
+            camera,
+            runtimePython: runtime.sessionPython,
+          ).probe(),
+        );
+      },
+      child: const WelcomeScreen(),
+    );
+  }
+
   Widget _app(AppLanguage language) {
     return LanguageScope(
       language: language,
@@ -78,7 +103,7 @@ class SpoonfullApp extends StatelessWidget {
             ),
           ),
         ),
-        home: const WelcomeScreen(),
+        home: _home(),
       ),
     );
   }

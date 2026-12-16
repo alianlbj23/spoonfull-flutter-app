@@ -9,6 +9,7 @@ import '../../data/models/device_config.dart';
 import '../../l10n/date_format.dart';
 import '../../l10n/l10n.dart';
 import '../../services/app_services.dart';
+import '../../services/camera_runtime/camera_runtime_service.dart';
 import '../../state/device_state.dart';
 import '../../state/sync_state.dart';
 import '../widgets/buttons.dart';
@@ -17,6 +18,7 @@ import '../widgets/language_dialog.dart';
 import '../widgets/numeric_keypad.dart';
 import '../widgets/pill_field.dart';
 import '../widgets/update_controls.dart';
+import 'camera_runtime_gate.dart';
 import 'device_pairing_screen.dart';
 import 'hardware_settings_screen.dart';
 
@@ -326,6 +328,7 @@ class SystemStatusDialog extends StatelessWidget {
     final device = context.watch<DeviceState>();
     final sync = context.watch<SyncState>();
     final updates = context.read<AppServices>().updates;
+    final cameraRuntime = context.read<AppServices>().cameraRuntime;
     final lastSync = sync.lastSync == null
         ? tr('尚未同步')
         : formatAppDateTime(fromUnix(sync.lastSync!));
@@ -378,6 +381,16 @@ class SystemStatusDialog extends StatelessWidget {
                 status: updates.status,
                 onCheck: updates.checkNow,
                 onInstall: updates.installNow,
+              ),
+            if (cameraRuntime != null)
+              ValueListenableBuilder<CameraRuntimeState>(
+                valueListenable: cameraRuntime.state,
+                builder: (context, state, _) {
+                  final text = cameraRuntimeStatusText(state);
+                  return text == null
+                      ? const SizedBox.shrink()
+                      : row(tr('相機元件'), text);
+                },
               ),
             row(tr('設備 ID'), device.config.deviceId),
             row(
