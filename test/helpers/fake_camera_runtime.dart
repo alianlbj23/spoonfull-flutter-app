@@ -11,7 +11,7 @@ import 'package:spoonfull_flutter_app/services/hardware/camera_service.dart';
 class FakeCameraRuntimeInstaller implements CameraRuntimeInstaller {
   FakeCameraRuntimeInstaller({
     this.action = CameraRuntimeAction.ready,
-    List<Object?>? installResults,
+    List<Exception?>? installResults,
     this.unsupportedNoticeAvailable = true,
     this.progress = const [
       CameraRuntimeProgress(CameraRuntimeStage.download, 52000000, 173000000),
@@ -21,7 +21,7 @@ class FakeCameraRuntimeInstaller implements CameraRuntimeInstaller {
   CameraRuntimeAction action;
 
   /// 每次 install 依序取一個:null = 成功,其他 = 丟出這個例外;用完之後都成功。
-  final List<Object?> installResults;
+  final List<Exception?> installResults;
 
   /// 設了的話,install 回報進度後等它完成才給結果 (模擬下載中)。
   Completer<void>? gate;
