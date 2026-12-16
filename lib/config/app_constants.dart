@@ -198,6 +198,11 @@ class AppConstants {
   /// 重新啟動前顯示「正在更新」提示的時間。
   static const Duration updateInstallNotice = Duration(seconds: 3);
 
+  // --- 相機元件 (lib/services/camera_runtime/,設計 §7) ---
+  /// App 需要的相機元件版本;要和 deploy/camera-runtime/VERSION 一樣
+  /// (CI 發佈成 Release `camera-runtime-v<版本>`)。
+  static const int cameraRuntimeVersion = 1;
+
   /// Figma 設計稿的畫布大小 (機台觸控螢幕 1024x600)。
   static const double designWidth = 1024;
   static const double designHeight = 600;
