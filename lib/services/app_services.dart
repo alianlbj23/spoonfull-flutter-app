@@ -7,6 +7,7 @@ import '../data/local/preferences_storage.dart';
 import '../data/local/secure_token_storage.dart';
 import '../l10n/l10n.dart';
 import 'calibration_service.dart';
+import 'camera_runtime/camera_runtime_service.dart';
 import 'connectivity_service.dart';
 import 'device_pairing_service.dart';
 import 'error_handling_service.dart';
@@ -33,6 +34,7 @@ class AppServices {
     required this.sync,
     required this.updates,
     required this.database,
+    this.cameraRuntime,
   });
 
   final LocalStorageService storage;
@@ -48,6 +50,9 @@ class AppServices {
   final UpdateService updates;
   final AppDatabase database;
 
+  /// 相機元件 (每次啟動自動檢查與安裝);App 資料資料夾拿不到或測試時為 null。
+  final CameraRuntimeService? cameraRuntime;
+
   static Future<AppServices> create({
     AppDatabase? database,
     PreferencesStorage? prefs,
@@ -57,6 +62,7 @@ class AppServices {
     HardwareService Function(LocalStorageService storage)? hardwareBuilder,
     RealtimeService? realtime,
     UpdateService? updates,
+    CameraRuntimeService? cameraRuntime,
   }) async {
     final preferences = prefs ?? await PreferencesStorage.create();
     // 資料庫開啟失敗時，啟動錯誤畫面也沿用已儲存的語言。
@@ -99,7 +105,11 @@ class AppServices {
     final conn = connectivity ?? PlusConnectivityService();
     final queue = OfflineQueueService(storage);
     final hardware =
-        hardwareBuilder?.call(storage) ?? HardwareService(storage: storage);
+        hardwareBuilder?.call(storage) ??
+        HardwareService(
+          storage: storage,
+          cameraPython: () => cameraRuntime?.sessionPython,
+        );
     final records = RecordService(
       api: repo,
       storage: storage,
@@ -136,11 +146,13 @@ class AppServices {
       sync: sync,
       updates: updates ?? UpdateService(connectivity: conn),
       database: db,
+      cameraRuntime: cameraRuntime,
     );
   }
 
   Future<void> dispose() async {
     await updates.dispose();
+    await cameraRuntime?.dispose();
     await sync.dispose();
     await hardware.dispose();
     await storage.dispose();

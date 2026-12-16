@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import 'package:spoonfull_flutter_app/config/app_constants.dart';
 import 'package:spoonfull_flutter_app/core/errors/app_exception.dart';
 import 'package:spoonfull_flutter_app/data/models/hardware_config.dart';
+import 'package:spoonfull_flutter_app/services/camera_runtime/camera_runtime_plan.dart';
 import 'package:spoonfull_flutter_app/services/hardware/bridge_protocol.dart';
 import 'package:spoonfull_flutter_app/services/hardware/camera_service.dart';
 import 'package:spoonfull_flutter_app/services/hardware/capture_meta.dart';
@@ -384,6 +385,51 @@ void main() {
       expect((depth.width, depth.height), (cam.depthWidth, cam.depthHeight));
       expect((depth.bitDepth, depth.colorType), (16, 0));
       expect(cam.depthWidth, isNot(cam.width), reason: '深度與彩色解析度不同 (沒有對齊)');
+    });
+  });
+
+  group('which python runs the bridge', () {
+    const runtime = PythonCommand('/rt/python/bin/python3', ['-s', '-E']);
+    late String exe;
+    late List<String> args;
+    RealSenseCameraService cam({
+      Map<String, String> env = const {},
+      PythonCommand? rt,
+    }) => RealSenseCameraService(
+      const CameraSettings(width: 64, height: 48),
+      runner: fakeBridge(
+        onRun: (e, a) {
+          exe = e;
+          args = a;
+        },
+      ),
+      bridgePath: bridge,
+      mock: false,
+      environment: env,
+      runtimePython: rt,
+    );
+
+    test('runtime python is used with -s -E', () async {
+      final c = cam(rt: runtime);
+      await c.probe();
+      expect(exe, '/rt/python/bin/python3');
+      expect(args.take(4), ['-s', '-E', bridge, '--probe']);
+
+      await c.capture(out());
+      expect(exe, '/rt/python/bin/python3');
+      expect(args.take(4), ['-s', '-E', bridge, '--once']);
+    });
+
+    test('SPOONFULL_PYTHON wins over runtime and gets no -s -E', () async {
+      await cam(env: {'SPOONFULL_PYTHON': '/dev/python'}, rt: runtime).probe();
+      expect(exe, '/dev/python');
+      expect(args.take(2), [bridge, '--probe']);
+    });
+
+    test('no runtime → python3 with unchanged args', () async {
+      await cam().probe();
+      expect(exe, 'python3');
+      expect(args.take(2), [bridge, '--probe']);
     });
   });
 

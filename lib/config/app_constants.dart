@@ -198,6 +198,37 @@ class AppConstants {
   /// 重新啟動前顯示「正在更新」提示的時間。
   static const Duration updateInstallNotice = Duration(seconds: 3);
 
+  // --- 相機元件 (lib/services/camera_runtime/,設計 §7) ---
+  /// App 需要的相機元件版本;要和 deploy/camera-runtime/VERSION 一樣
+  /// (CI 發佈成 Release `camera-runtime-v<版本>`)。
+  static const int cameraRuntimeVersion = 1;
+
+  /// 下載中這麼久沒收到任何資料就當成斷線 (不限制整體下載時間:學校網路可能很慢)。
+  static const Duration cameraRuntimeStallTimeout = Duration(seconds: 60);
+  static const Duration cameraRuntimeExtractTimeout = Duration(minutes: 10);
+
+  /// 自我測試 (載入 pyrealsense2 / numpy / cv2);Pi 的 SD 卡第一次載入較慢。
+  static const Duration cameraRuntimeSelfTestTimeout = Duration(seconds: 60);
+
+  /// getconf / df / 檢查系統 Python 這類短指令。
+  static const Duration cameraRuntimeCommandTimeout = Duration(seconds: 10);
+
+  /// 下載前檢查空間時多留的餘裕。
+  static const int cameraRuntimeDiskMarginBytes = 50 * 1024 * 1024;
+
+  /// 啟動時的安裝畫面:沒網路時多久自動再試一次 (網路恢復時也會馬上試)。
+  static const Duration cameraRuntimeRetryInterval = Duration(seconds: 30);
+
+  /// 裝好後偵測相機的間隔;偵測不到超過 [cameraRuntimeNotFoundHintAfter] 就列出可能原因。
+  static const Duration cameraRuntimeProbeInterval = Duration(seconds: 2);
+  static const Duration cameraRuntimeNotFoundHintAfter = Duration(seconds: 30);
+
+  /// 偵測到相機後顯示「相機正常」多久再進 App。
+  static const Duration cameraRuntimeFoundContinueAfter = Duration(seconds: 2);
+
+  /// 檔案驗證連續失敗這麼多次就停下來,等使用者按「重試」。
+  static const int cameraRuntimeMaxChecksumRetries = 3;
+
   /// Figma 設計稿的畫布大小 (機台觸控螢幕 1024x600)。
   static const double designWidth = 1024;
   static const double designHeight = 600;

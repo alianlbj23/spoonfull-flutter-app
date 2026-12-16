@@ -1,4 +1,5 @@
 import '../core/utils/server_address.dart';
+import 'app_constants.dart';
 
 /// 環境配置 (規格 12.2)。
 ///
@@ -60,6 +61,13 @@ class AppConfig {
   static const String updateBaseUrl = String.fromEnvironment(
     'UPDATE_BASE_URL',
     defaultValue: 'https://github.com/alianlbj23/spoonfull-flutter-app/releases/latest/download/',
+  );
+
+  /// 相機元件的下載位置:底下要有 `camera-runtime.json` 與各平台的壓縮檔 (設計文件 §7.6)。
+  static const String cameraRuntimeBaseUrl = String.fromEnvironment(
+    'CAMERA_RUNTIME_BASE_URL',
+    defaultValue:
+        'https://github.com/alianlbj23/spoonfull-flutter-app/releases/download/camera-runtime-v${AppConstants.cameraRuntimeVersion}/',
   );
 
   static AppEnvironment get environment => switch (_envName) {

@@ -1,6 +1,6 @@
 # 進度紀錄
 
-最後更新:2026-12-14
+最後更新:2026-12-16
 
 > 接手的人先看 [docs/HANDOFF.md](docs/HANDOFF.md):目前狀態、進行中的工作、環境注意事項。
 
@@ -29,6 +29,27 @@
 - CI smoke test (無相機:載入、ldd、`--mock` probe / 拍照格式) 通過;release 說明不論成敗都附上輸出 (公開 API 讀得到,不用登入看 Actions log)。
 - 實機 (Ubuntu 24.04 x64 伺服器,同版本 x64 套件):smoke test 通過;沒接相機時 `--probe` 正確回 `found: false` / 結束碼 2;和系統原本的 pyrealsense2 2.56.3 互不干擾。
 - 還沒測:**接上 D435f 的真實偵測與拍照** (Pi 5 / Jetson / 伺服器都還沒接相機)。
+
+### 第 1 塊:每次啟動自動安裝相機元件 (2026-12-16,分支 `feature/camera-runtime`,**未合併**)
+
+設計:[docs/superpowers/specs/2026-12-14-one-click-install-design.md](docs/superpowers/specs/2026-12-14-one-click-install-design.md) §7;計畫:[docs/superpowers/plans/2026-12-16-camera-runtime-auto-install.md](docs/superpowers/plans/2026-12-16-camera-runtime-auto-install.md)。
+
+- 使用者決定:相機驅動不等精靈,App **每次啟動**都檢查,沒有就自己裝,全程在畫面上顯示。
+- CI:`deploy/camera-runtime/assemble.sh` 組裝 (可攜式 Python + 固定版本 wheel),`smoke_test.sh` 不接相機檢查;發佈成**不再修改**的 pre-release `camera-runtime-v<N>` (N 在 `deploy/camera-runtime/VERSION`,要等於 `AppConstants.cameraRuntimeVersion`,有測試檢查)。`latest` 要等它發佈成功才發佈。
+- App:啟動時 `CameraRuntimeGate` 擋在歡迎畫面前:
+  - 已裝好 → 直接進 App;
+  - 沒裝、也沒有可用的驅動 → 全螢幕安裝 (進度條、MB),裝好後自動偵測相機;
+  - 沒裝、但原本 (`spoonfull.py` 編的) 驅動能用 → 背景安裝,下次啟動才換;
+  - glibc < 2.38 → 有原本驅動就照用,沒有就顯示一次「這版系統不支援」。
+  - 沒網路自動等網路、檔案驗證失敗自動重下 3 次、空間不足顯示還差多少;一直有「先進入 App (相機暫時不能用)」。
+- 相機元件放在 App 資料資料夾 `~/.local/share/<app id>/camera-runtime/`,不需要 root;先解到 `.partial`、自我測試 (`import pyrealsense2, numpy, cv2`) 通過才換上,斷電換到一半下次啟動會復原。
+- bridge 改用 `camera-runtime/python/bin/python3 -s -E` (`SPOONFULL_PYTHON` 仍優先)。
+- 原本驅動能用、背景裝好的機台:換用後第一次啟動用真相機確認;只有原本驅動找得到相機時,這次改回原本驅動、下次再確認 (避免某些板子上 PyPI 版驅動開不了相機時把能用的機台弄壞)。
+- 「先進入 App」會停掉進行中的下載;TLS 錯誤 (SSL proxy、開機時鐘還沒同步) 算網路問題,自動等網路。
+- 系統狀態對話框多一列「相機元件」。
+- 本機驗證:x64 組裝 + smoke test 通過 (壓縮 166 MB、解開 516 MB);`flutter test` 全過、`flutter analyze` 無問題、`tools/l10n.py check` 555/555。
+- 還沒做的小問題 (審查列出、先不修):失敗畫面沒有錯誤代碼;換上前沒有 `sync`;125 MB 的 SHA-256 與刪資料夾在 UI isolate 上做 (背景安裝時可能卡頓);下載超過預期大小不會提早停;檢查系統驅動用 `python3 -s` 和實際執行不同 (`pip --user` 裝的會被當成沒有驅動)。
+- **還沒做 / 合併前要做**:在 Pi 5 或 Jetson 接 D435f 實機測 (清單見計畫 Task 7);合併到 main 會讓所有機台自動更新,實機沒過不合併。
 
 ### 下一步
 1. 接相機測實驗 2;Pi 5、Jetson 測實驗 1。

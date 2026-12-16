@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'app.dart';
 import 'core/utils/logger.dart';
 import 'services/app_services.dart';
+import 'services/camera_runtime/camera_runtime_service.dart';
 import 'services/connectivity_service.dart';
 import 'services/update_service.dart';
 import 'ui/screens/startup_failed_screen.dart';
@@ -47,7 +48,22 @@ Future<void> _bootstrap() async {
   // 更新器仍在跑,之後推出的修正版才裝得上 (services/update_service.dart)。
   final connectivity = PlusConnectivityService();
   final updates = UpdateService(connectivity: connectivity)..start();
-  await _startApp(updates, connectivity);
+  final cameraRuntime = await _cameraRuntime();
+  await _startApp(updates, connectivity, cameraRuntime);
+}
+
+/// 相機元件放在 App 的資料資料夾 (設計文件 §7.5);拿不到資料夾時不管相機元件,App 照舊執行。
+Future<CameraRuntimeService?> _cameraRuntime() async {
+  try {
+    return CameraRuntimeService(
+      baseDir: await getApplicationSupportDirectory(),
+      platform: UpdateService.detectPlatform(),
+      environment: Platform.environment,
+    );
+  } on Object catch (e) {
+    Log.e('camera runtime unavailable', e);
+    return null;
+  }
 }
 
 Future<void> _attachLogFile() async {
@@ -62,19 +78,21 @@ Future<void> _attachLogFile() async {
 Future<void> _startApp(
   UpdateService updates,
   ConnectivityService connectivity,
+  CameraRuntimeService? cameraRuntime,
 ) async {
   final AppServices services;
   try {
     services = await AppServices.create(
       connectivity: connectivity,
       updates: updates,
+      cameraRuntime: cameraRuntime,
     );
   } on Object catch (e, stack) {
     Log.e('startup failed', e, stack);
     runApp(
       StartupFailedApp(
         updateStatus: updates.status,
-        onRetry: () => _startApp(updates, connectivity),
+        onRetry: () => _startApp(updates, connectivity, cameraRuntime),
       ),
     );
     // 剛更新完就起不來:結束程序讓 kiosk 服務重啟,spoonfull-recover.sh

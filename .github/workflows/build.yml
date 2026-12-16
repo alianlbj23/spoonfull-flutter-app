@@ -16,6 +16,13 @@
 # 自動更新 (lib/services/update_service.dart):run number 會編進 App (APP_BUILD),
 # Release 另外放一份 version.json (最新的 run number 與各檔案的 SHA-256)。
 # 已安裝的 App 讀到較大的 build 就下載對應平台的檔案、替換並重新啟動。
+#
+# 相機元件 (可攜式 Python + pyrealsense2,App 每次啟動自動檢查並安裝;設計文件 §7):
+# 另外發佈成 Release `camera-runtime-v<N>` (N 在 deploy/camera-runtime/VERSION,要和
+# AppConstants.cameraRuntimeVersion 一樣)。這個 Release 發佈後就不再改:舊版 App 永遠指向
+# 自己那一版。N 已發佈時不重新組裝,只用這次的 bridge 對已發佈的那份跑 smoke test。
+# 在 main 或手動執行 (workflow_dispatch,任何分支) 時發佈;分支發佈的版本之後不會被 main 覆蓋,
+# 要改相機元件內容就把 N 加 1。latest 要等相機元件發佈成功才發佈。
 name: Build
 
 on:
@@ -57,6 +64,113 @@ jobs:
 
       - name: Test
         run: flutter test
+
+  # 相機元件:arm64 要在 24.04 runner 組裝 (PyPI aarch64 pyrealsense2 需要 glibc 2.38)
+  camera-runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+          - arch: x64
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # opencv-python (非 headless) 需要 libGL;機台的桌面系統本來就有
+      - name: Runtime libraries for the smoke test
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1 libglib2.0-0t64 libusb-1.0-0
+
+      - name: Already published?
+        id: v
+        run: |
+          n=$(tr -d '[:space:]' < deploy/camera-runtime/VERSION)
+          echo "n=$n" >> "$GITHUB_OUTPUT"
+          if gh release view "camera-runtime-v$n" >/dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "camera-runtime-v$n 已發佈:用這次的 bridge 測已發佈的那份"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+            echo "camera-runtime-v$n 還沒發佈:組裝新的"
+          fi
+
+      - name: Download the published runtime
+        if: steps.v.outputs.published == 'true'
+        run: |
+          mkdir -p out
+          gh release download "camera-runtime-v${{ steps.v.outputs.n }}" \
+            --pattern "spoonfull-camera-linux-${{ matrix.arch }}.tar.gz" --dir out
+          tar -xzf "out/spoonfull-camera-linux-${{ matrix.arch }}.tar.gz" -C out
+
+      - name: Assemble
+        if: steps.v.outputs.published != 'true'
+        run: bash deploy/camera-runtime/assemble.sh ${{ matrix.arch }} out
+
+      - name: Smoke test (no camera)
+        run: bash deploy/camera-runtime/smoke_test.sh out/camera-runtime deploy/realsense_bridge.py
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.v.outputs.published != 'true'
+        with:
+          name: camera-runtime-${{ matrix.arch }}
+          path: |
+            out/spoonfull-camera-linux-${{ matrix.arch }}.tar.gz
+            out/asset-linux-${{ matrix.arch }}.json
+
+  camera-runtime-publish:
+    if: github.event_name != 'pull_request'
+    # 發佈後不能再改:測試 (含 VERSION 與 App 常數一致) 沒過就不發佈
+    needs: [check, camera-runtime]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: camera-runtime-publish
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Already published?
+        id: v
+        run: |
+          n=$(tr -d '[:space:]' < deploy/camera-runtime/VERSION)
+          echo "n=$n" >> "$GITHUB_OUTPUT"
+          if gh release view "camera-runtime-v$n" >/dev/null 2>&1; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: steps.v.outputs.published != 'true'
+        with:
+          pattern: camera-runtime-*
+          merge-multiple: true
+          path: out
+
+      - name: Publish camera-runtime-v<N>
+        if: steps.v.outputs.published != 'true'
+        env:
+          N: ${{ steps.v.outputs.n }}
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          n = int(os.environ["N"])
+          assets = {p: json.load(open(f"out/asset-{p}.json")) for p in ("linux-arm64", "linux-x64")}
+          json.dump({"version": n, "assets": assets}, open("out/camera-runtime.json", "w"), indent=2)
+          EOF
+          cat out/camera-runtime.json
+          gh release create "camera-runtime-v$N" \
+            out/spoonfull-camera-linux-arm64.tar.gz out/spoonfull-camera-linux-x64.tar.gz out/camera-runtime.json \
+            --prerelease --latest=false --target "$GITHUB_SHA" \
+            --title "相機元件 v$N" \
+            --notes "App 每次啟動自動下載安裝的相機元件 (可攜式 Python + pyrealsense2),一般使用者不用手動下載。發佈後不再修改。commit $GITHUB_SHA"
 
   linux:
     if: github.event_name != 'pull_request'
@@ -153,7 +267,8 @@ jobs:
 
   release:
     if: github.ref == 'refs/heads/main'
-    needs: [linux, windows]
+    # 相機元件先發佈:App 推到現場時,它要的相機元件一定已經在
+    needs: [linux, windows, camera-runtime-publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write
