@@ -216,6 +216,19 @@ class AppConstants {
   /// 下載前檢查空間時多留的餘裕。
   static const int cameraRuntimeDiskMarginBytes = 50 * 1024 * 1024;
 
+  /// 啟動時的安裝畫面:沒網路時多久自動再試一次 (網路恢復時也會馬上試)。
+  static const Duration cameraRuntimeRetryInterval = Duration(seconds: 30);
+
+  /// 裝好後偵測相機的間隔;偵測不到超過 [cameraRuntimeNotFoundHintAfter] 就列出可能原因。
+  static const Duration cameraRuntimeProbeInterval = Duration(seconds: 2);
+  static const Duration cameraRuntimeNotFoundHintAfter = Duration(seconds: 30);
+
+  /// 偵測到相機後顯示「相機正常」多久再進 App。
+  static const Duration cameraRuntimeFoundContinueAfter = Duration(seconds: 2);
+
+  /// 檔案驗證連續失敗這麼多次就停下來,等使用者按「重試」。
+  static const int cameraRuntimeMaxChecksumRetries = 3;
+
   /// Figma 設計稿的畫布大小 (機台觸控螢幕 1024x600)。
   static const double designWidth = 1024;
   static const double designHeight = 600;
