@@ -52,6 +52,11 @@ class FakeCameraRuntimeInstaller implements CameraRuntimeInstaller {
   void installInBackground(ConnectivityService connectivity) =>
       backgroundCalls++;
 
+  int cancelCalls = 0;
+
+  @override
+  void cancelInstall() => cancelCalls++;
+
   /// checkSwitch 被呼叫時兩個 probe 的結果。
   final List<({bool runtime, bool system})> switchChecks = [];
 

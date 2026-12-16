@@ -330,6 +330,37 @@ void main() {
       );
     });
 
+    test('cancelInstall during download stops it, nothing installed', () async {
+      final body = StreamController<List<int>>();
+      assetResponse = (_) => http.StreamedResponse(
+        body.stream,
+        200,
+        contentLength: archive.length,
+      );
+      final s = service();
+      final progress = <CameraRuntimeProgress>[];
+      final result = s.install(onProgress: progress.add);
+      body.add(archive.sublist(0, 10));
+      await until(() => progress.any((e) => e.received == 10));
+      s.cancelInstall();
+      body.add(archive.sublist(10));
+      unawaited(body.close());
+      await expectLater(
+        result,
+        throwsA(isA<CameraRuntimeException>().having(
+          (e) => e.kind,
+          'kind',
+          CameraRuntimeFailure.other,
+        )),
+      );
+      expect(Directory(runtimePath('')).existsSync(), isFalse);
+      expect(s.sessionPython, isNull);
+      expect(
+        Directory(p.join(baseDir.path, 'camera-runtime.partial')).existsSync(),
+        isFalse,
+      );
+    });
+
     test('two concurrent installs download once', () async {
       final s = service();
       await Future.wait([s.install(), s.install()]);

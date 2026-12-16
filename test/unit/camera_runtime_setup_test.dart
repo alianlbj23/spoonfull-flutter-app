@@ -250,6 +250,7 @@ void main() {
       expect(s.phase, CameraSetupPhase.installing);
       s.skip();
       expect(s.phase, CameraSetupPhase.done);
+      expect(installer.cancelCalls, 1, reason: '本次不再裝:停掉下載');
 
       installer.gate!.complete();
       async.elapse(const Duration(seconds: 10));

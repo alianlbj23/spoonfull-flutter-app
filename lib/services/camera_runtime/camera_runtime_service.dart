@@ -93,6 +93,9 @@ abstract interface class CameraRuntimeInstaller {
   /// 背景安裝:不換這次執行用的 Python,失敗只記 log,網路恢復時再試。
   void installInBackground(ConnectivityService connectivity);
 
+  /// 停掉進行中的安裝 (「先進入 App」:本次不再裝)。進行中的 [install] 會丟例外,什麼都不換上。
+  void cancelInstall();
+
   /// 「這版系統不支援」的提示還沒顯示過就回 true (並記下來),之後都回 false。
   bool takeUnsupportedNotice();
 
@@ -183,6 +186,7 @@ class CameraRuntimeService implements CameraRuntimeInstaller {
   void Function(CameraRuntimeProgress)? _onProgress;
   StreamSubscription<bool>? _backgroundSub;
   bool _backgroundDone = false;
+  bool _cancelled = false;
 
   Directory get runtimeDir => Directory(p.join(baseDir.path, runtimeDirName));
   Directory get _partialDir => Directory(p.join(baseDir.path, partialDirName));
@@ -329,7 +333,22 @@ class CameraRuntimeService implements CameraRuntimeInstaller {
     _onProgress?.call(progress);
   }
 
+  @override
+  void cancelInstall() {
+    if (_installing != null) _cancelled = true;
+  }
+
+  void _throwIfCancelled() {
+    if (_cancelled) {
+      throw const CameraRuntimeException(
+        CameraRuntimeFailure.other,
+        'cancelled',
+      );
+    }
+  }
+
   Future<void> _install() async {
+    _cancelled = false;
     state.value = const CameraRuntimeState(
       CameraRuntimeStateKind.installing,
       fraction: 0,
@@ -399,6 +418,7 @@ class CameraRuntimeService implements CameraRuntimeInstaller {
         'import pyrealsense2, numpy, cv2',
       ], AppConstants.cameraRuntimeSelfTestTimeout);
 
+      _throwIfCancelled();
       _swap(staged);
       Log.i('camera runtime v$requiredVersion installed');
       _setIdleState();
@@ -490,6 +510,7 @@ class CameraRuntimeService implements CameraRuntimeInstaller {
     try {
       // 不限制整體時間 (網路可能很慢),但太久沒收到資料就當成斷線。
       await for (final chunk in res.stream.timeout(stallTimeout)) {
+        _throwIfCancelled();
         sink.add(chunk);
         received += chunk.length;
         _report(CameraRuntimeStage.download, received, asset.size);

@@ -160,8 +160,11 @@ class CameraRuntimeSetup extends ChangeNotifier {
     await _install();
   }
 
-  /// 「先進入 App (相機暫時不能用)」。
-  void skip() => _finish();
+  /// 「先進入 App (相機暫時不能用)」:本次不再裝,進行中的下載也停掉。
+  void skip() {
+    if (_phase == CameraSetupPhase.installing) installer.cancelInstall();
+    _finish();
+  }
 
   /// 「這版系統不支援」畫面的「進入 App」。
   void continueFromNotice() => _finish();
